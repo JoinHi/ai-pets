@@ -148,3 +148,11 @@ npm start
 - 宠物定期反思、寻找老朋友、串门参观、房间访客、图鉴、八卦晨报
 - 公开物品追踪页、流失玩家物品自动回流
 - 举报的后台处理界面、CLI 领任务接口限频（MCP 接单已有每小时上限）
+
+## 开源协议
+
+本项目采用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/)
