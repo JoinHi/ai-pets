@@ -1,0 +1,25 @@
+{
+  "name": "ai-pets",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm run dev -w @pets/server",
+    "dev:web": "npm run dev -w @pets/web",
+    "seed:demo": "npm run seed:demo -w @pets/server",
+    "worker": "node apps/worker/src/main.ts",
+    "build": "npm run build -w @pets/web",
+    "start": "npm run start -w @pets/server",
+    "typecheck": "tsc -p packages/shared && tsc -p apps/server && tsc -p apps/worker && tsc -p apps/web",
+    "test": "npm test -w @pets/server"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "concurrently": "^10.1.0",
+    "typescript": "^7.0.2"
+  }
+}

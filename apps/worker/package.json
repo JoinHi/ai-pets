@@ -1,0 +1,14 @@
+{
+  "name": "@pets/worker",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "pets-worker": "src/main.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@pets/shared": "*"
+  }
+}

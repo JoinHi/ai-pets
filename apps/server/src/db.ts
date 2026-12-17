@@ -1,0 +1,338 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { randomBytes, createHash } from 'node:crypto';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  uid TEXT PRIMARY KEY,
+  nickname TEXT NOT NULL,
+  token_hash TEXT UNIQUE,
+  food_grains INTEGER NOT NULL DEFAULT 0,
+  reputation REAL NOT NULL DEFAULT 0,
+  trust_tier INTEGER NOT NULL DEFAULT 0,
+  is_system INTEGER NOT NULL DEFAULT 0,
+  last_subsidy_day TEXT,
+  last_active_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workers (
+  worker_id TEXT PRIMARY KEY,
+  owner_uid TEXT NOT NULL REFERENCES users(uid),
+  kind TEXT NOT NULL,                -- cli / web / official
+  name TEXT NOT NULL,
+  model_name TEXT,
+  token_hash TEXT UNIQUE NOT NULL,
+  jobs_done INTEGER NOT NULL DEFAULT 0,
+  jobs_rejected INTEGER NOT NULL DEFAULT 0,
+  abandons INTEGER NOT NULL DEFAULT 0,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS food_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT NOT NULL,
+  delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,              -- signup / outing / job_reward / subsidy / refund
+  ref_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_uid ON food_ledger(uid, created_at);
+
+CREATE TABLE IF NOT EXISTS pets (
+  pet_id TEXT PRIMARY KEY,
+  owner_uid TEXT NOT NULL UNIQUE REFERENCES users(uid),   -- Phase 0：每人 1 只
+  name TEXT NOT NULL,
+  personality TEXT NOT NULL,
+  catchphrase TEXT NOT NULL,
+  hidden_obsession TEXT NOT NULL,
+  pixel_icon_url TEXT,
+  detail_image_url TEXT,
+  status TEXT NOT NULL DEFAULT 'home',                    -- home / wandering
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  item_id TEXT PRIMARY KEY,
+  owner_uid TEXT NOT NULL,
+  creator_uid TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  wish_text TEXT,
+  pixel_icon_url TEXT,
+  detail_image_url TEXT,
+  is_roamable INTEGER NOT NULL DEFAULT 1,
+  is_treasured INTEGER NOT NULL DEFAULT 0,
+  trade_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'room',                    -- room / backpack / drift_pool
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_items_owner ON items(owner_uid, status);
+
+CREATE TABLE IF NOT EXISTS room_placements (
+  ref_kind TEXT NOT NULL,                                 -- pet / item
+  ref_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  pos_x INTEGER NOT NULL,
+  pos_y INTEGER NOT NULL,
+  z_index INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (ref_kind, ref_id)
+);
+
+CREATE TABLE IF NOT EXISTS item_transfers (
+  transfer_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  from_uid TEXT,
+  to_uid TEXT NOT NULL,
+  from_pet_id TEXT,
+  to_pet_id TEXT,
+  encounter_id TEXT,
+  location_id TEXT,
+  new_lore TEXT,
+  item_voice TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfers_item ON item_transfers(item_id, created_at);
+
+CREATE TABLE IF NOT EXISTS item_sightings (
+  sighting_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  by_pet_id TEXT NOT NULL,
+  encounter_id TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS secrets (
+  secret_id TEXT PRIMARY KEY,
+  origin_uid TEXT NOT NULL,
+  owner_uid TEXT NOT NULL,
+  parent_secret_id TEXT,
+  origin_text TEXT,                                       -- 只有第 0 代有，且只给原作者看
+  current_text TEXT NOT NULL,
+  clue_word TEXT,
+  generation INTEGER NOT NULL DEFAULT 0,
+  from_encounter_id TEXT,
+  status TEXT NOT NULL DEFAULT 'home',                    -- home / carried
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_secrets_owner ON secrets(owner_uid);
+
+CREATE TABLE IF NOT EXISTS outings (
+  outing_id TEXT PRIMARY KEY,
+  pet_id TEXT NOT NULL,
+  owner_uid TEXT NOT NULL,
+  mode TEXT NOT NULL,                                     -- pair / solo
+  tip_text TEXT,
+  secret_id TEXT,
+  food_spent INTEGER NOT NULL,
+  encounter_id TEXT,
+  side TEXT,                                              -- pet_a / pet_b
+  status TEXT NOT NULL DEFAULT 'waiting',                 -- waiting / in_encounter / returned
+  started_at INTEGER NOT NULL,
+  return_at INTEGER,
+  returned_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_outings_status ON outings(status, started_at);
+
+CREATE TABLE IF NOT EXISTS outing_items (
+  outing_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  PRIMARY KEY (outing_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS encounters (
+  encounter_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                                     -- pair / solo
+  outing_a_id TEXT NOT NULL,
+  outing_b_id TEXT,
+  pet_a_id TEXT NOT NULL,
+  pet_b_id TEXT,
+  owner_a_uid TEXT NOT NULL,
+  owner_b_uid TEXT,
+  npc_id TEXT,
+  location_id TEXT,
+  status TEXT NOT NULL DEFAULT 'building',                -- building / done / failed
+  prompt_version TEXT NOT NULL,
+  context_json TEXT NOT NULL,
+  result_json TEXT,
+  review_rounds INTEGER NOT NULL DEFAULT 0,
+  rating_a TEXT,
+  rating_b TEXT,
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  job_id TEXT PRIMARY KEY,
+  encounter_id TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  part TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',                 -- pending / locked / done / failed
+  reward_grains INTEGER NOT NULL,
+  locked_by_worker TEXT,
+  locked_until INTEGER,
+  lock_started_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  submit_tries INTEGER NOT NULL DEFAULT 0,
+  output_json TEXT,
+  done_by_worker TEXT,
+  available_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, available_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_encounter ON jobs(encounter_id);
+
+CREATE TABLE IF NOT EXISTS job_results (
+  result_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL,
+  worker_id TEXT NOT NULL,
+  model_name TEXT,
+  accepted INTEGER NOT NULL,
+  errors_json TEXT,
+  output_json TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pet_memories (
+  memory_id TEXT PRIMARY KEY,
+  pet_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  about TEXT,
+  text TEXT NOT NULL,
+  encounter_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_pet ON pet_memories(pet_id, created_at);
+
+CREATE TABLE IF NOT EXISTS relationships (
+  pet_low TEXT NOT NULL,
+  pet_high TEXT NOT NULL,
+  type TEXT NOT NULL,
+  intimacy INTEGER NOT NULL DEFAULT 0,
+  tension INTEGER NOT NULL DEFAULT 0,
+  encounter_count INTEGER NOT NULL DEFAULT 0,
+  last_encounter_id TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (pet_low, pet_high)
+);
+
+CREATE TABLE IF NOT EXISTS npcs (
+  npc_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  persona TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS locations (
+  location_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  background TEXT NOT NULL,
+  lore_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  notif_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  read_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notif_uid ON notifications(uid, created_at);
+
+CREATE TABLE IF NOT EXISTS reports (
+  report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_uid TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_ref TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS world_quota (
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, kind)
+);
+`;
+
+export type Row = Record<string, SQLInputValue>;
+
+export class Db {
+  readonly raw: DatabaseSync;
+  private depth = 0;
+
+  constructor(file: string) {
+    this.raw = new DatabaseSync(file);
+    this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
+    this.raw.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** 给旧数据库补上后来新增的列。 */
+  private migrate() {
+    const add: [string, string, string][] = [
+      ['jobs', 'submit_tries', 'INTEGER NOT NULL DEFAULT 0'],
+    ];
+    for (const [table, column, type] of add) {
+      const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
+      if (!cols.includes(column)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  }
+
+  run(sql: string, ...params: SQLInputValue[]) {
+    return this.raw.prepare(sql).run(...params);
+  }
+
+  get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    return this.raw.prepare(sql).get(...params) as T | undefined;
+  }
+
+  all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.raw.prepare(sql).all(...params) as T[];
+  }
+
+  /** 事务。可以嵌套调用，只有最外层真正提交。 */
+  tx<T>(fn: () => T): T {
+    if (this.depth > 0) {
+      this.depth++;
+      try { return fn(); } finally { this.depth--; }
+    }
+    this.raw.exec('BEGIN IMMEDIATE');
+    this.depth = 1;
+    try {
+      const result = fn();
+      this.raw.exec('COMMIT');
+      return result;
+    } catch (e) {
+      this.raw.exec('ROLLBACK');
+      throw e;
+    } finally {
+      this.depth = 0;
+    }
+  }
+
+  close() {
+    this.raw.close();
+  }
+}
+
+export function newId(prefix: string): string {
+  return `${prefix}_${randomBytes(8).toString('base64url')}`;
+}
+
+export function newToken(): string {
+  return randomBytes(24).toString('base64url');
+}
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
