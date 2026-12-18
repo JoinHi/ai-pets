@@ -14,6 +14,7 @@ export function workerRoutes(app: FastifyInstance, engine: Engine) {
 
   app.post('/api/jobs/claim', async (req): Promise<ClaimResponse> => {
     const worker = requireWorker(db, req);
+    app.limit(req, 'claim:' + worker.worker_id, 120, 60_000);
     const { wait_sec } = ClaimBody.parse(req.body ?? {});
     const deadline = Date.now() + wait_sec * 1000;
     for (;;) {

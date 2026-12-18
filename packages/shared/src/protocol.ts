@@ -1,12 +1,23 @@
 // 服务端下发给 Worker 的任务载荷。Prompt 由服务端组装（改规则不用所有 Worker 升级），
 // 同时附上结构化的 context，供 mock 模式和调试使用。
 
-import type { OutingMode, Stage } from './constants.ts';
-import type { DiaryOutput, LoreOutput, OutlineOutput, SceneOutput, SecretOutput } from './schemas.ts';
+import type { Lang, OutingMode, Stage } from './constants.ts';
+import type {
+  DiaryOutput, LoreOutput, OutlineOutput, OutlinePickOutput, PolishOutput, SceneOutput, SecretOutput,
+} from './schemas.ts';
 
 export interface ChatMessage {
   role: 'system' | 'user';
   content: string;
+}
+
+export interface DirectorCards {
+  candidate: number;
+  comedy_engine: string;
+  twist_archetype: string;
+  warm_ending: string;
+  diary_style_a: string;
+  diary_style_b?: string;
 }
 
 export interface ItemBrief {
@@ -20,12 +31,15 @@ export interface ItemBrief {
 export interface PetBrief {
   ref: 'pet_a' | 'pet_b';
   pet_id: string;
+  lang: Lang;
   name: string;
   personality: string;
   catchphrase: string;
   hidden_obsession: string;
   tip: string | null;
   memories: string[];
+  /** 宠物从过往奇遇里长出来的说话习惯、新偏见或情绪敏感点。 */
+  voice_notes: string[];
   items: ItemBrief[];
   secret: { secret_id: string; text: string } | null;
 }
@@ -46,11 +60,17 @@ export interface LocationBrief {
 /** 奇遇创建时拍下的快照，之后所有工序都基于它。 */
 export interface EncounterContext {
   kind: OutingMode;
+  /** 本场奇遇主语言（大纲、分幕、小剧场、审稿使用）。 */
+  lang: Lang;
+  /** 跨语言配对触发的“双语罗生门”模式：pet_a 与 pet_b 主人语言不同。 */
+  bilingual_mode: boolean;
   pet_a: PetBrief;
   pet_b: PetBrief | null;
   npc: NpcBrief | null;
   location_options: LocationBrief[];
   scene_card_suggestions: string[];
+  /** 为候选大纲抽出的动态导演风格卡（防模板化）。 */
+  director_cards: DirectorCards[];
   relationship: { type: string; encounter_count: number; intimacy: number; tension: number } | null;
   /** 独行奇遇：漂流瓶池里能捡到的物品。 */
   finds: ItemBrief[];
@@ -61,17 +81,31 @@ export interface EncounterContext {
 
 export interface StageContext {
   encounter: EncounterContext;
+  /** 当前这道工序的输出语言（日记及日记润色跟随各自宠物主人的浏览器语言）。 */
+  lang: Lang;
+  /** outline 工序：第几个候选大纲（1 或 2）。 */
+  candidate?: number;
+  /** outline_pick 工序：待评比的候选大纲。 */
+  outline_candidates?: { candidate: number; output: OutlineOutput }[];
   outline?: OutlineOutput;
-  /** scene 工序：要写第几幕。 */
+  outline_pick?: OutlinePickOutput;
+  /** scene 工序：要写第几幕，以及前面各幕的完整正文（串行接力）。 */
   act?: number;
+  previous_scenes?: SceneOutput[];
   scenes?: SceneOutput[];
-  /** diary 工序：写谁的日记。 */
+  /** diary / polish 工序：写或润色谁的日记（或 scenes）。 */
   side?: 'pet_a' | 'pet_b';
+  polish_target?: 'scenes' | 'pet_a' | 'pet_b';
+  draft_scenes?: SceneOutput[];
+  draft_diary?: DiaryOutput;
   diaries?: DiaryOutput[];
   secret?: SecretOutput | null;
   lore?: LoreOutput;
+  polish_outputs?: { part: string; output: PolishOutput }[];
   /** review 工序：被审的每一份产出，按 stage/part 标注。 */
   submissions?: { stage: Stage; part: string; output: unknown }[];
+  /** 审稿打回重写时附带的精准修改意见。 */
+  review_feedback?: string[];
 }
 
 export interface JobPayload {

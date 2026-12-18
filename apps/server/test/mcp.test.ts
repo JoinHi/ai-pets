@@ -131,6 +131,10 @@ test('MCP 接单：每小时限额、放弃、Bearer 头、无效令牌', async 
     const limited = await tool(client, 'claim_job');
     assert.equal(limited.isError, true);
     assert.match(limited.text, /上限 1 单/);
+    const extra = await ok(s, 'POST', '/api/workers', w.userToken, { name: '第二把' });
+    const other = await connect(`${s.base}/mcp/${extra.token}`);
+    assert.match((await tool(other, 'claim_job')).text, /上限 1 单/);
+    await other.close();
     // 不能替别人交、也不能交已经不在手上的单
     const stale = await tool(client, 'submit_job', { job_id: id2, output: {} });
     assert.equal(stale.isError, true);
@@ -162,6 +166,83 @@ test('防注入：玩家文本里不能伪造素材分隔标记或夹带不可�
     assert.equal(hidden.status, 400);
     const fine = await call(s, 'POST', '/api/secrets', alice.token, { text: '布丁是我吃的，但我不会承认' });
     assert.equal(fine.status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP 兼容 p0.1 快照，从第一幕接力到结算', async () => {
+  const s = await start({ workerIndependence: 'off', outlineCandidates: 1 });
+  try {
+    await soloOuting(s);
+    const w = await workerToken(s, '旧单写手', 'mcp');
+    const client = await connect(`${s.base}/mcp/${w.workerToken}`);
+    const { db, engine } = s.app;
+    const first = jobIdOf((await tool(client, 'claim_job')).text);
+    const submit = async (id: string) => {
+      const r = await tool(client, 'submit_job', { job_id: id, output: mockOutput(engine.payloadFor(id)) });
+      assert.equal(r.isError, false, r.text);
+    };
+    await submit(first);
+    db.run(`UPDATE encounters SET prompt_version='p0.1', context_json=json_remove(context_json,
+      '$.lang','$.pet_a.lang','$.pet_a.voice_notes','$.director_cards','$.bilingual_mode')`);
+    db.run(`UPDATE jobs SET part='', output_json=json_remove(output_json,'$.twist') WHERE stage='outline'`);
+    db.run(`DELETE FROM jobs WHERE stage='polish'`);
+    for (let i = 0; i < 16 && db.get("SELECT 1 FROM jobs WHERE status='pending'"); i++) {
+      const claim = await tool(client, 'claim_job');
+      assert.equal(claim.isError, false, claim.text);
+      const id = jobIdOf(claim.text);
+      const { context } = engine.payloadFor(id);
+      assert.equal(context.lang, 'zh');
+      assert.deepEqual(context.encounter.pet_a.voice_notes, []);
+      await submit(id);
+    }
+    const result = db.get<{ result_json: string }>("SELECT result_json FROM encounters WHERE status='done'");
+    assert.ok(result);
+    assert.equal(JSON.parse(result.result_json).lang, 'zh');
+    await client.close();
+  } finally { await s.close(); }
+});
+
+test('MCP 生成素材失败不会留下新锁', async () => {
+  const s = await start({ workerIndependence: 'off' });
+  try {
+    await soloOuting(s);
+    const w = await workerToken(s, '异常测试', 'mcp');
+    const client = await connect(`${s.base}/mcp/${w.workerToken}`);
+    const { db } = s.app;
+    const id = jobIdOf((await tool(client, 'claim_job')).text);
+    await tool(client, 'release_job', { job_id: id });
+    db.run('UPDATE jobs SET available_at=0');
+    db.run("UPDATE encounters SET context_json='{}'");
+    assert.equal((await tool(client, 'claim_job')).isError, true);
+    assert.equal(db.get("SELECT 1 FROM jobs WHERE status='locked'"), undefined);
+    await client.close();
+  } finally { await s.close(); }
+});
+
+test('玩家只可领取 MCP 地址，换新同步版本，旧 CLI 钥匙不可接单', async () => {
+  const s = await start();
+  try {
+    const { token } = await ok(s, 'POST', '/api/auth/register', undefined, { nickname: '小铺写手' });
+    const list = async () => (await ok(s, 'GET', '/api/workers', token)).workers;
+    assert.equal((await call(s, 'POST', '/api/workers', token, { name: '本地', kind: 'cli' })).status, 400);
+    const key = await ok(s, 'POST', '/api/workers', token, { name: '写手' });
+    const [entry] = await list();
+    assert.equal(entry.kind, 'mcp');
+    assert.ok(key.key_version);
+    assert.equal(entry.key_version, key.key_version);
+    assert.equal(entry.token, undefined);
+    assert.equal((await call(s, 'POST', '/api/jobs/claim', key.token, { wait_sec: 0 })).status, 401);
+    const path = `/api/workers/${key.worker_id}`;
+    const next = await ok(s, 'POST', path + '/rotate', token);
+    assert.notEqual(next.key_version, key.key_version);
+    assert.equal((await list())[0].key_version, next.key_version);
+    s.app.db.run("UPDATE workers SET kind = 'cli' WHERE worker_id = ?", key.worker_id);
+    assert.deepEqual(await list(), []);
+    assert.equal((await call(s, 'POST', path + '/rotate', token)).status, 404);
+    assert.equal((await call(s, 'POST', '/api/jobs/claim', next.token, { wait_sec: 0 })).status, 401);
+    await assert.rejects(connect(`${s.base}/mcp/${next.token}`));
   } finally {
     await s.close();
   }

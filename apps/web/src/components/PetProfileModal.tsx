@@ -1,8 +1,9 @@
-// 宠物档案弹窗：查看宠物的性格、口癖、隐藏执念，宠物在家时可直接编辑并保存（复用 PATCH /api/pets/me）。
+// 宠物档案弹窗：查看与修改性格、口癖、秘密小执念，并展示历次奇遇攒下来的“活人小习惯”（voice_notes）。
 
 import { useState } from 'react';
 import { LIMITS } from '@pets/shared';
 import { api, type Pet } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
 import { Modal } from './Modal.tsx';
 import { Icon } from './Icon.tsx';
@@ -21,6 +22,7 @@ export function PetProfileModal({
   onOpenOuting: () => void;
   notify: (m: string) => void;
 }) {
+  const { lang, p } = useI18n();
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
     name: pet.name,
@@ -34,6 +36,7 @@ export function PetProfileModal({
 
   const isHome = pet.status === 'home';
   const sprite = spriteUrl(pet, pet.pet_id, 'pet');
+  const voiceNotes = pet.voice_notes ?? [];
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -47,7 +50,7 @@ export function PetProfileModal({
         if (urls.detail_image_url) payload.detail_image_url = urls.detail_image_url;
       }
       await api.patch('/api/pets/me', payload);
-      notify('宠物档案已更新');
+      notify(p('小伙伴档案已更新！', 'Pet passport updated!'));
       setEditing(false);
       setPicked(null);
       onChanged();
@@ -60,8 +63,8 @@ export function PetProfileModal({
 
   return (
     <Modal
-      title={editing ? '修改宠物档案' : `${pet.name}的护照`}
-      sub={isHome ? '当前状态：在小星球木屋里悠闲打盹' : '当前状态：正在星海探险中'}
+      title={editing ? p('修改小伙伴档案', 'Edit Pet Passport') : p(`${pet.name}的小护照`, `${pet.name}'s Passport`)}
+      sub={isHome ? p('正在小木屋里慢悠悠打盹', 'Napping peacefully in the cottage') : p('正背着包袱在街角闯荡', 'Out wandering the neighborhood')}
       icon="paw"
       iconTone="honey"
       narrow
@@ -71,14 +74,14 @@ export function PetProfileModal({
           <>
             {isHome ? (
               <button type="button" className="btn ghost small grow" onClick={() => setEditing(true)}>
-                <Icon name="edit" size={15} /> 编辑资料
+                <Icon name="edit" size={15} /> {p('编辑资料', 'Edit Bio')}
               </button>
             ) : (
-              <span className="meta grow">回家后才能修改资料</span>
+              <span className="meta grow">{p('回家后才能改资料哦', 'Editable once they get home')}</span>
             )}
             <button type="button" className="btn small" onClick={onOpenOuting}>
               <Icon name={isHome ? 'door' : 'compass'} size={15} />
-              {isHome ? '送它出门' : '看旅途进度'}
+              {isHome ? p('送它出门', 'Send Out') : p('看旅途进度', 'Trip Status')}
             </button>
           </>
         ) : undefined
@@ -93,9 +96,9 @@ export function PetProfileModal({
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 19, color: 'var(--ink)' }}>{pet.name}</strong>
-                <span className={isHome ? 'tag mint' : 'tag'}>{isHome ? '在家' : '流浪中'}</span>
+                <span className={isHome ? 'tag mint' : 'tag'}>{isHome ? p('在家', 'Home') : p('串门中', 'Roaming')}</span>
               </div>
-              <p className="hint" style={{ marginTop: 4 }}>“{pet.catchphrase}”</p>
+              <p className="hint" style={{ marginTop: 4 }}>{lang === 'en' ? `"${pet.catchphrase}"` : `“${pet.catchphrase}”`}</p>
             </div>
           </div>
 
@@ -105,23 +108,33 @@ export function PetProfileModal({
 
           <div className="trait-grid">
             <div className="trait-card">
-              <div className="trait-label">✦ 性格特点</div>
+              <div className="trait-label">✦ {p('性格脾气', 'Personality')}</div>
               <div className="trait-val">{pet.personality}</div>
             </div>
             <div className="trait-card">
-              <div className="trait-label">✦ 口癖</div>
-              <div className="trait-val">“{pet.catchphrase}”</div>
+              <div className="trait-label">✦ {p('口癖', 'Catchphrase')}</div>
+              <div className="trait-val">{lang === 'en' ? `"${pet.catchphrase}"` : `“${pet.catchphrase}”`}</div>
             </div>
             <div className="whisper" style={{ marginTop: 0 }}>
-              <b>✦ 隐藏执念（仅故事引擎可见）</b>
+              <b>✦ {p('秘密小执念（出门时会悄悄发作）', 'Secret Quirk (quietly steers their adventures)')}</b>
               {pet.hidden_obsession}
             </div>
+            {voiceNotes.length > 0 && (
+              <div className="trait-card">
+                <div className="trait-label">✦ {p('出门攒下的小习惯', 'Quirks Picked Up on the Road')}</div>
+                <ul style={{ margin: '6px 0 0', paddingLeft: 18, color: 'var(--ink)' }}>
+                  {voiceNotes.map((n, i) => (
+                    <li key={i} style={{ marginBottom: 4 }}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </>
       ) : (
         <form onSubmit={save}>
           <label className="field">
-            <span className="label">名字</span>
+            <span className="label">{p('名字', 'Name')}</span>
             <input
               type="text"
               value={form.name}
@@ -131,7 +144,7 @@ export function PetProfileModal({
             />
           </label>
           <label className="field">
-            <span className="label">性格</span>
+            <span className="label">{p('性格脾气', 'Personality')}</span>
             <textarea
               value={form.personality}
               onChange={(e) => setForm({ ...form, personality: e.target.value })}
@@ -140,7 +153,7 @@ export function PetProfileModal({
             />
           </label>
           <label className="field">
-            <span className="label">口癖</span>
+            <span className="label">{p('口癖', 'Catchphrase')}</span>
             <input
               type="text"
               value={form.catchphrase}
@@ -150,7 +163,7 @@ export function PetProfileModal({
             />
           </label>
           <label className="field">
-            <span className="label">隐藏执念</span>
+            <span className="label">{p('秘密小执念', 'Secret Quirk')}</span>
             <textarea
               value={form.hidden_obsession}
               onChange={(e) => setForm({ ...form, hidden_obsession: e.target.value })}
@@ -161,8 +174,8 @@ export function PetProfileModal({
           <ImagePicker onChange={setPicked} fallback={sprite} />
           {error && <p className="err">{error}</p>}
           <div className="actions">
-            <button type="button" className="btn ghost" onClick={() => setEditing(false)}>取消</button>
-            <button className="btn mint" disabled={busy}>{busy ? '正在保存……' : '保存档案'}</button>
+            <button type="button" className="btn ghost" onClick={() => setEditing(false)}>{p('取消', 'Cancel')}</button>
+            <button className="btn mint" disabled={busy}>{busy ? p('正在保存……', 'Saving...') : p('保存档案', 'Save')}</button>
           </div>
         </form>
       )}

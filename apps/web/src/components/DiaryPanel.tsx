@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, type EncounterBrief } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { Icon } from './Icon.tsx';
 
-const day = (ms: number) => new Date(ms).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
-
 export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
+  const { p, fmtDate } = useI18n();
   const [list, setList] = useState<EncounterBrief[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -15,13 +15,15 @@ export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <div className="section">
       <div className="sec-head">
-        <h3>奇遇日记簿</h3>
-        {list && list.length > 0 && <span className="aside">共 {list.length} 篇</span>}
+        <h3>{p('奇遇日记簿', 'Adventure Diaries')}</h3>
+        {list && list.length > 0 && <span className="aside">{p(`共 ${list.length} 篇`, `${list.length} entries`)}</span>}
       </div>
       {error && <p className="err">{error}</p>}
-      {list === null && !error && <p className="hint">正在翻开手账本……</p>}
+      {list === null && !error && <p className="hint">{p('正在翻开手账本……', 'Flipping open your journal...')}</p>}
       {list?.length === 0 && (
-        <div className="empty">手账本还是空白的。送宠物出门串门，它回家后会把旅途经历一页页写在这里！</div>
+        <div className="empty">
+          {p('手账本还是空白的。送小家伙出门串门，它回家后会把旅途里的趣事一页页写在这里！', 'Your journal is blank! Send your pet out for a stroll and they will fill these pages on their return.')}
+        </div>
       )}
       <ul className="journal-list">
         {list?.map((e) => (
@@ -33,11 +35,12 @@ export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
               <span className="body">
                 <span className="title" style={{ display: 'block' }}>
                   {e.title}
-                  {!e.rated && <span className="tag coral">新篇</span>}
+                  {!e.rated && <span className="tag coral">{p('新篇', 'New')}</span>}
+                  {e.bilingual_mode && <span className="tag lavender">{p('双语奇遇', 'Bilingual')}</span>}
                 </span>
                 <span className="excerpt clip">{e.hook}</span>
                 <span className="meta">
-                  {day(e.finished_at)} · {e.location} · {e.kind === 'pair' ? '结伴奇遇' : '独自探险'}
+                  {fmtDate(e.finished_at)} · {e.location} · {e.kind === 'pair' ? p('结伴串门', 'Pair Hangout') : p('独自探险', 'Solo Stroll')}
                 </span>
               </span>
               <Icon name="chevron" size={18} className="chev-ico" />

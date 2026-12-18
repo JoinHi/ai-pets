@@ -1,8 +1,8 @@
-// 星布谷地风手持「星讯终端」总菜单：
-// 网格化应用入口（出门、手账、百宝箱、八卦板、算力站、宠物档案、信箱、通行证）+ 天色快捷切换。
+// 手账总菜单：入口网格 + 天色切换 + 语言切换（默认跟随浏览器）。
 
 import { formatFood } from '@pets/shared';
 import type { Me, Room } from '../api.ts';
+import { useI18n, type LangMode } from '../i18n.tsx';
 import { Modal } from './Modal.tsx';
 import { Icon, type IconName } from './Icon.tsx';
 
@@ -45,27 +45,29 @@ export function StarMenuModal({
   onOpen: (route: Exclude<ModalRoute, null | 'menu'>) => void;
   onClose: () => void;
 }) {
+  const { p, mode, setMode } = useI18n();
+
   const tiles: AppTile[] = [
     {
       route: 'outing',
-      name: room.outing ? '旅途追踪' : '出门串门',
-      sub: room.outing ? '查看在外进度' : '带礼物去偶遇',
+      name: room.outing ? p('旅途近况', 'Trip Tracker') : p('出门串门', 'Go Out'),
+      sub: room.outing ? p('看看在外进度', 'Check progress') : p('背礼物去偶遇', 'Pack & roam'),
       icon: room.outing ? 'compass' : 'door',
       tone: 'honey',
-      badge: room.outing ? '外出中' : undefined,
+      badge: room.outing ? p('在外', 'Out') : undefined,
       badgeTone: 'honey',
     },
     {
       route: 'diary',
-      name: '奇遇手账',
-      sub: '小剧场与日记',
+      name: p('奇遇手账', 'Journal'),
+      sub: p('小剧场与日记', 'Shows & diaries'),
       icon: 'book',
       tone: 'sky',
     },
     {
       route: 'items',
-      name: '百宝箱',
-      sub: '摆件与做礼物',
+      name: p('百宝箱', 'Treasure Box'),
+      sub: p('摆件与做礼物', 'Gifts & decor'),
       icon: 'bag',
       tone: 'mint',
       badge: room.items.length || undefined,
@@ -73,8 +75,8 @@ export function StarMenuModal({
     },
     {
       route: 'board',
-      name: '八卦墙',
-      sub: '留言与听来的',
+      name: p('八卦墙', 'Gossip Board'),
+      sub: p('留言与听来的', 'Notes & rumors'),
       icon: 'pin',
       tone: 'coral',
       badge: room.secrets.length || undefined,
@@ -82,24 +84,24 @@ export function StarMenuModal({
     },
     {
       route: 'contribute',
-      name: '星际算力站',
-      sub: 'AI 接单赚干粮',
+      name: p('故事小铺', 'Story Workshop'),
+      sub: p('帮写赚干粮', 'Write for treats'),
       icon: 'bolt',
       tone: 'lavender',
-      badge: `${formatFood(me.food_grains)}份`,
+      badge: `${formatFood(me.food_grains)}${p('份', '')}`,
       badgeTone: 'soft',
     },
     {
       route: 'pet',
-      name: '宠物档案',
-      sub: me.pet?.name ?? '查看性格口癖',
+      name: p('宠物档案', 'Pet Passport'),
+      sub: me.pet?.name ?? p('性格与习惯', 'Bio & quirks'),
       icon: 'paw',
       tone: 'peach',
     },
     {
       route: 'notes',
-      name: '星海信箱',
-      sub: '回家与易手信',
+      name: p('小木屋信箱', 'Mailbox'),
+      sub: p('归家与易手信', 'Home & trades'),
       icon: 'mail',
       tone: 'coral',
       badge: me.unread > 0 ? (me.unread > 99 ? '99+' : me.unread) : undefined,
@@ -107,17 +109,26 @@ export function StarMenuModal({
     },
     {
       route: 'account',
-      name: '星主通行证',
+      name: p('小屋钥匙卡', 'Keycard'),
       sub: me.nickname,
       icon: 'user',
       tone: 'cream',
     },
   ];
 
+  const langChoices: [LangMode, string][] = [
+    ['auto', p('跟随浏览器', 'Auto')],
+    ['zh', '中文'],
+    ['en', 'EN'],
+  ];
+
   return (
     <Modal
-      title="星讯手账菜单"
-      sub={`星主 ${me.nickname} · 信誉 ${me.reputation} · 干粮 ${formatFood(me.food_grains)} 份`}
+      title={p('手账总菜单', 'Pocket Menu')}
+      sub={p(
+        `${me.nickname} · 口碑 ${me.reputation} · 干粮 ${formatFood(me.food_grains)} 份`,
+        `${me.nickname} · Rep ${me.reputation} · ${formatFood(me.food_grains)} Treats`,
+      )}
       icon="menu"
       iconTone="lavender"
       onClose={onClose}
@@ -147,18 +158,32 @@ export function StarMenuModal({
       <div className="starmenu-footer">
         <span className="starmenu-footer-label">
           <Icon name="sparkle" size={16} />
-          小星球天色氛围
+          {p('小木屋天色', 'Cottage Sky')}
         </span>
-        <div className="sky-switcher" role="group" aria-label="天色氛围">
+        <div className="sky-switcher" role="group" aria-label={p('天色氛围', 'Sky theme')}>
           <button type="button" className="sky-btn" aria-pressed={sky === 'day'} onClick={() => onChangeSky('day')}>
-            <Icon name="sun" size={15} /> <span>晴昼</span>
+            <Icon name="sun" size={15} /> <span>{p('晴昼', 'Day')}</span>
           </button>
           <button type="button" className="sky-btn" aria-pressed={sky === 'dusk'} onClick={() => onChangeSky('dusk')}>
-            <Icon name="sunset" size={15} /> <span>暖暮</span>
+            <Icon name="sunset" size={15} /> <span>{p('暖暮', 'Dusk')}</span>
           </button>
           <button type="button" className="sky-btn" aria-pressed={sky === 'night'} onClick={() => onChangeSky('night')}>
-            <Icon name="moon" size={15} /> <span>星夜</span>
+            <Icon name="moon" size={15} /> <span>{p('星夜', 'Night')}</span>
           </button>
+        </div>
+      </div>
+
+      <div className="starmenu-footer" style={{ marginTop: 10 }}>
+        <span className="starmenu-footer-label">
+          <Icon name="book" size={16} />
+          {p('语言 / Language', 'Language / 语言')}
+        </span>
+        <div className="sky-switcher" role="group" aria-label={p('语言设置', 'Language')}>
+          {langChoices.map(([m, label]) => (
+            <button key={m} type="button" className="sky-btn" aria-pressed={mode === m} onClick={() => setMode(m)}>
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
       </div>
     </Modal>

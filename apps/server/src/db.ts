@@ -1,5 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { randomBytes, createHash } from 'node:crypto';
+import { normalizeRelationType } from '@pets/shared';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -15,10 +16,57 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_player_signup ON users(created_at) WHERE is_system = 0;
+
+CREATE TABLE IF NOT EXISTS auth_identities (
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  uid TEXT NOT NULL REFERENCES users(uid),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(provider, subject),
+  UNIQUE(uid, provider)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  uid TEXT NOT NULL REFERENCES users(uid),
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_uid ON sessions(uid, expires_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS registration_settings (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  mode TEXT NOT NULL,
+  total INTEGER NOT NULL,
+  daily INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invite_codes (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  issued_by TEXT NOT NULL,
+  target_linuxdo TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  used_at INTEGER,
+  used_by TEXT REFERENCES users(uid)
+);
+CREATE TABLE IF NOT EXISTS waitlist (
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(provider, subject)
+);
+CREATE TABLE IF NOT EXISTS upload_usage (
+  uid TEXT PRIMARY KEY REFERENCES users(uid),
+  day TEXT NOT NULL,
+  bytes INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS workers (
   worker_id TEXT PRIMARY KEY,
   owner_uid TEXT NOT NULL REFERENCES users(uid),
-  kind TEXT NOT NULL,                -- cli / web / official
+  kind TEXT NOT NULL,                -- cli / web / official / mcp / revoked
   name TEXT NOT NULL,
   model_name TEXT,
   token_hash TEXT UNIQUE NOT NULL,
@@ -29,6 +77,7 @@ CREATE TABLE IF NOT EXISTS workers (
   created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_workers_owner ON workers(owner_uid,kind);
 CREATE TABLE IF NOT EXISTS food_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   uid TEXT NOT NULL,
@@ -46,6 +95,7 @@ CREATE TABLE IF NOT EXISTS pets (
   personality TEXT NOT NULL,
   catchphrase TEXT NOT NULL,
   hidden_obsession TEXT NOT NULL,
+  voice_notes_json TEXT NOT NULL DEFAULT '[]',
   pixel_icon_url TEXT,
   detail_image_url TEXT,
   status TEXT NOT NULL DEFAULT 'home',                    -- home / wandering
@@ -123,6 +173,7 @@ CREATE TABLE IF NOT EXISTS outings (
   pet_id TEXT NOT NULL,
   owner_uid TEXT NOT NULL,
   mode TEXT NOT NULL,                                     -- pair / solo
+  lang TEXT NOT NULL DEFAULT 'zh',                        -- zh / en
   tip_text TEXT,
   secret_id TEXT,
   food_spent INTEGER NOT NULL,
@@ -135,6 +186,8 @@ CREATE TABLE IF NOT EXISTS outings (
 );
 CREATE INDEX IF NOT EXISTS idx_outings_status ON outings(status, started_at);
 
+CREATE INDEX IF NOT EXISTS idx_outings_active_owner ON outings(owner_uid, started_at DESC) WHERE status != 'returned';
+CREATE INDEX IF NOT EXISTS idx_outings_owner_status ON outings(owner_uid, status, encounter_id);
 CREATE TABLE IF NOT EXISTS outing_items (
   outing_id TEXT NOT NULL,
   item_id TEXT NOT NULL,
@@ -144,6 +197,7 @@ CREATE TABLE IF NOT EXISTS outing_items (
 CREATE TABLE IF NOT EXISTS encounters (
   encounter_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,                                     -- pair / solo
+  lang TEXT NOT NULL DEFAULT 'zh',                        -- zh / en
   outing_a_id TEXT NOT NULL,
   outing_b_id TEXT,
   pet_a_id TEXT NOT NULL,
@@ -175,6 +229,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   lock_started_at INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0,
   submit_tries INTEGER NOT NULL DEFAULT 0,
+  review_feedback TEXT,
   output_json TEXT,
   done_by_worker TEXT,
   available_at INTEGER NOT NULL,
@@ -184,6 +239,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, available_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_encounter ON jobs(encounter_id);
 
+CREATE INDEX IF NOT EXISTS idx_jobs_held ON jobs(locked_by_worker) WHERE status = 'locked';
+CREATE INDEX IF NOT EXISTS idx_jobs_done ON jobs(done_by_worker, done_at DESC) WHERE status = 'done';
+CREATE INDEX IF NOT EXISTS idx_recent_diaries ON jobs(done_at DESC)
+  WHERE ((stage = 'polish' AND part IN ('pet_a', 'pet_b')) OR stage = 'diary') AND status = 'done';
 CREATE TABLE IF NOT EXISTS job_results (
   result_id INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id TEXT NOT NULL,
@@ -195,6 +254,7 @@ CREATE TABLE IF NOT EXISTS job_results (
   created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_results_worker ON job_results(worker_id,created_at DESC,job_id);
 CREATE TABLE IF NOT EXISTS pet_memories (
   memory_id TEXT PRIMARY KEY,
   pet_id TEXT NOT NULL,
@@ -273,14 +333,27 @@ export class Db {
     this.migrate();
   }
 
-  /** 给旧数据库补上后来新增的列。 */
+  /** 给旧数据库补上后来新增的列，并将旧版中文关系类型归一为语言无关的规范键名。 */
   private migrate() {
     const add: [string, string, string][] = [
       ['jobs', 'submit_tries', 'INTEGER NOT NULL DEFAULT 0'],
+      ['jobs', 'review_feedback', 'TEXT'],
+      ['pets', 'voice_notes_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['outings', 'lang', "TEXT NOT NULL DEFAULT 'zh'"],
+      ['encounters', 'lang', "TEXT NOT NULL DEFAULT 'zh'"],
     ];
     for (const [table, column, type] of add) {
       const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
       if (!cols.includes(column)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+    const rels = this.all<{ pet_low: string; pet_high: string; type: string }>(
+      `SELECT pet_low, pet_high, type FROM relationships`,
+    );
+    for (const r of rels) {
+      const norm = normalizeRelationType(r.type);
+      if (norm && norm !== r.type) {
+        this.run(`UPDATE relationships SET type = ? WHERE pet_low = ? AND pet_high = ?`, norm, r.pet_low, r.pet_high);
+      }
     }
   }
 

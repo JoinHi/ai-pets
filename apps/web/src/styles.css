@@ -2596,19 +2596,6 @@ code.block.dim {
 .row-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
 .online { color: var(--mint-deep); font-weight: 700; }
 
-details.advanced {
-  padding: 14px 18px;
-  border-radius: 20px;
-  background: var(--oat);
-  border: 2px dashed var(--border-deep);
-}
-details.advanced summary {
-  cursor: pointer;
-  font-weight: 800;
-  font-size: 14px;
-  color: var(--ink);
-}
-
 /* ═══════════════════════════════════════════════════════
    12. 图片像素化工具（ImagePicker）& 宠物档案
    ═══════════════════════════════════════════════════════ */

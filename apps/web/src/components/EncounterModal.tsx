@@ -1,8 +1,10 @@
-// 归家开盲盒：星布谷地手账分层阅读（像素小剧场 → 宠物日记与悄悄话 → 完整剧本档案）。
+// 归家开盲盒：手账分层阅读（像素小剧场 → 宠物日记与悄悄话 → 完整剧本档案）。
+// 支持双语罗生门标识与方案三 7 维度审稿徽章。
 
 import { useEffect, useState } from 'react';
-import type { DiaryOutput, PlaybackStep, SceneOutput } from '@pets/shared';
+import type { DiaryOutput, Lang, PlaybackStep, SceneOutput } from '@pets/shared';
 import { api } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { defaultSprite } from '../pixel.ts';
 import { Playback } from './Playback.tsx';
 import { Modal } from './Modal.tsx';
@@ -13,11 +15,16 @@ type Side = 'pet_a' | 'pet_b';
 interface EncounterView {
   encounter_id: string;
   kind: 'pair' | 'solo';
+  lang?: Lang;
+  bilingual_mode?: boolean;
   title: string;
   scene_card: string;
   location: { name: string; background: string };
   npc: { npc_id: string; name: string } | null;
-  pets: { pet_a: { pet_id: string; name: string }; pet_b: { pet_id: string; name: string } | null };
+  pets: {
+    pet_a: { pet_id: string; name: string; lang?: Lang };
+    pet_b: { pet_id: string; name: string; lang?: Lang } | null;
+  };
   conflict: string;
   transfers: { item_id: string; name: string; to: Side; new_lore: string | null }[];
   scenes: SceneOutput[];
@@ -32,13 +39,8 @@ interface EncounterView {
   item_names: Record<string, string>;
 }
 
-const LAYERS: readonly [string, string, IconName][] = [
-  ['show', '像素小剧场', 'play'],
-  ['diary', '宠物日记', 'book'],
-  ['archive', '完整档案', 'sparkle'],
-];
-
 export function EncounterModal({ encounterId, onClose }: { encounterId: string; onClose: () => void }) {
+  const { lang, p } = useI18n();
   const [enc, setEnc] = useState<EncounterView | null>(null);
   const [layer, setLayer] = useState<'show' | 'diary' | 'archive'>('show');
   const [error, setError] = useState<string | null>(null);
@@ -57,10 +59,10 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
 
   const nameOf = (ref: string) => {
     if (!enc) return ref;
-    if (ref === 'npc') return enc.npc?.name ?? 'NPC';
+    if (ref === 'npc') return enc.npc?.name ?? p('街坊', 'Local');
     if (ref === 'pet_a') return enc.pets.pet_a.name;
     if (ref === 'pet_b') return enc.pets.pet_b?.name ?? '';
-    if (ref === 'wild') return enc.transfers[enc.transfers.length - 1]?.name ?? '野生物品';
+    if (ref === 'wild') return enc.transfers[enc.transfers.length - 1]?.name ?? p('路边小物', 'Street Find');
     return enc.item_names[ref] ?? enc.transfers.find((t) => t.item_id === ref)?.name ?? ref;
   };
 
@@ -82,9 +84,15 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
   const myDiary = enc?.diaries[mySide];
   const heard = enc?.secrets[`for_${mySide}`];
 
+  const layers: readonly [string, string, IconName][] = [
+    ['show', p('像素小剧场', 'Mini-Show'), 'play'],
+    ['diary', p('宠物日记', 'Pet Diary'), 'book'],
+    ['archive', p('完整剧本', 'Full Script'), 'sparkle'],
+  ];
+
   const tabs = enc && (
     <div className="modal-tabs" role="tablist">
-      {LAYERS.map(([k, label, icon]) => (
+      {layers.map(([k, label, icon]) => (
         <button key={k} type="button" role="tab" aria-selected={layer === k} onClick={() => setLayer(k as 'show' | 'diary' | 'archive')}>
           <Icon name={icon} size={15} /> {label}
         </button>
@@ -96,14 +104,16 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
     <div className="rate">
       {rated ? (
         <span className="meta">
-          你给这篇奇遇打了「{rated === 'great' ? '神展开 ✦' : '太敷衍'}」，评价会影响参与写手的信誉。
+          {rated === 'great'
+            ? p('你给这篇奇遇打了「绝了，好爱 ✦」，写手们会收到好评口碑！', 'You rated this "Loved it! ✦"—the writers earned extra reputation!')
+            : p('你给这篇奇遇打了「平平淡淡」，我们会参考你的反馈继续打磨。', 'You rated this "A bit flat"—thanks for the honest feedback!')}
         </span>
       ) : (
         <>
-          <span className="q">这场奇遇写得怎么样？</span>
-          <button type="button" className="btn ghost small" onClick={() => void rate('meh')}>太敷衍</button>
+          <span className="q">{p('这篇奇遇合你胃口吗？', 'How was this story?')}</span>
+          <button type="button" className="btn ghost small" onClick={() => void rate('meh')}>{p('平平淡淡', 'A bit flat')}</button>
           <button type="button" className="btn small" onClick={() => void rate('great')}>
-            <Icon name="star" size={15} /> 神展开
+            <Icon name="star" size={15} /> {p('绝了，好爱！', 'Loved it!')}
           </button>
         </>
       )}
@@ -112,7 +122,7 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
 
   return (
     <Modal
-      title={enc?.title ?? '正在翻开奇遇手账……'}
+      title={enc?.title ?? p('正在翻开奇遇手账……', 'Opening adventure journal...')}
       sub={enc && `${enc.location.name} · ${enc.scene_card}`}
       icon="book"
       iconTone="sky"
@@ -126,8 +136,14 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
         <>
           {enc.viewer.role === 'preview' && (
             <p className="hint" style={{ marginBottom: 12 }}>
-              <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>写手抢先看</span>
-              你参与创作了这场奇遇，可以比宠物主人更早读到它！
+              <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>{p('写手抢先看', 'Writer Preview')}</span>
+              {p('你参与创作了这场奇遇，可以比宠物主人更早读到完整故事！', 'You helped craft this story, so you get an early peek before the pets get home!')}
+            </p>
+          )}
+          {enc.bilingual_mode && (
+            <p className="hint" style={{ marginBottom: 12 }}>
+              <span className="tag sky" style={{ marginLeft: 0, marginRight: 6 }}>{p('中英双语罗生门', 'Bilingual Rashomon')}</span>
+              {p('两只来自中/英文小家的宠物半猜半比划地撞出这场奇遇，各自用母语写下了完全不同的版本！', 'Two pets from Chinese & English cottages muddled through with gestures and guesswork—and each wrote their own native-language diary!')}
             </p>
           )}
           {myDiary && <p className="hook" style={{ marginBottom: 18 }}>✦ {myDiary.hook}</p>}
@@ -142,7 +158,7 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
               />
               {enc.transfers.length > 0 && (
                 <div className="section" style={{ marginTop: 22 }}>
-                  <div className="sec-head"><h3>礼物流转记录</h3></div>
+                  <div className="sec-head"><h3>{p('礼物流转记录', 'Gift Swaps & Finds')}</h3></div>
                   <ul className="journal-list">
                     {enc.transfers.map((t) => (
                       <li key={t.item_id} className="worker-card">
@@ -150,7 +166,9 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
                           <img src={icons[t.item_id]} width={32} height={32} className="px" alt="" />
                         </span>
                         <div className="text">
-                          <span className="title">{t.name}</span> 到了 <b>{nameOf(t.to)}</b> 手里
+                          {lang === 'en'
+                            ? <><span className="title">{t.name}</span> went home with <b>{nameOf(t.to)}</b></>
+                            : <><span className="title">{t.name}</span> 到了 <b>{nameOf(t.to)}</b> 爪里</>}
                           {t.new_lore && <div className="hint" style={{ marginTop: 2 }}>{t.new_lore}</div>}
                         </div>
                       </li>
@@ -169,18 +187,18 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
               </div>
               {myDiary.owner_only_os && (
                 <div className="whisper">
-                  <b>✦ 只有你能看到的悄悄话</b>
+                  <b>✦ {p('只有你能看到的悄悄话', 'Whisper Just for You')}</b>
                   {myDiary.owner_only_os}
                 </div>
               )}
               {heard && (
                 <div className="heard">
-                  📌 它带回来的星海八卦：<b>{heard}</b>
+                  📌 {p('它从外面带回来的八卦：', 'Street gossip brought home: ')}<b>{heard}</b>
                 </div>
               )}
               {enc.diaries[otherSide] && (
                 <details className="other">
-                  <summary>偷偷翻看 {nameOf(otherSide)} 是怎么写这件事的</summary>
+                  <summary>{p(`偷偷翻看 ${nameOf(otherSide)} 是怎么写这件事的`, `Sneak a peek at ${nameOf(otherSide)}'s side of the story`)}</summary>
                   <div className="paper" style={{ marginTop: 14 }}>
                     {enc.diaries[otherSide]!.diary}
                     <div className="sign-off">—— {nameOf(otherSide)}</div>
@@ -189,28 +207,28 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
               )}
             </>
           )}
-          {layer === 'diary' && !myDiary && <div className="empty">这场奇遇没有留下日记。</div>}
+          {layer === 'diary' && !myDiary && <div className="empty">{p('这场奇遇没有留下日记。', 'No diary recorded for this outing.')}</div>}
 
           {layer === 'archive' && (
             <div className="archive">
               <div className="specimen-desc">{enc.conflict}</div>
               {enc.scenes.map((s) => (
                 <section key={s.act} className="archive-scene">
-                  <div className="sec-head"><h3>第 {s.act} 幕</h3></div>
+                  <div className="sec-head"><h3>{p(`第 ${s.act} 幕`, `Act ${s.act}`)}</h3></div>
                   <p className="setting">{s.setting}</p>
                   {s.dialogue.map((d, i) => (
                     <p key={i} className="line">
                       <span className="who">{nameOf(d.speaker)}</span>
-                      {d.action && <span className="act">（{d.action}）</span>}
+                      {d.action && <span className="act">{lang === 'en' ? ` (${d.action}) ` : `（${d.action}）`}</span>}
                       {d.text}
-                      {d.inner_thought && <span className="os">心里嘀咕：{d.inner_thought}</span>}
+                      {d.inner_thought && <span className="os">{p('心里嘀咕：', 'Thinking: ')}{d.inner_thought}</span>}
                     </p>
                   ))}
                 </section>
               ))}
               {enc.item_lore.length > 0 && (
                 <section className="archive-scene">
-                  <div className="sec-head"><h3>物品自述</h3></div>
+                  <div className="sec-head"><h3>{p('物品自述', 'What the Trinkets Saw')}</h3></div>
                   {enc.item_lore.map((l) => (
                     <p key={l.item_id} className="line">
                       <span className="who">{nameOf(l.item_id)}</span>
@@ -220,14 +238,20 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
                 </section>
               )}
               <section className="archive-scene">
-                <div className="sec-head"><h3>这条街多了一个传说</h3></div>
+                <div className="sec-head"><h3>{p('这条街多了一个新传说', 'New Neighborhood Legend')}</h3></div>
                 <p>{enc.location_lore}</p>
               </section>
               <div className="score-pills">
-                <span className="score-pill">意外感<b>{enc.review.scores.surprise}</b></span>
-                <span className="score-pill">连贯度<b>{enc.review.scores.consistency}</b></span>
-                <span className="score-pill">角色感<b>{enc.review.scores.character_voice}</b></span>
-                <span className="score-pill">彩蛋呼应<b>{enc.review.scores.callbacks}</b></span>
+                <span className="score-pill">{p('惊喜细节', 'Surprise')}<b>{enc.review.scores.surprise}</b></span>
+                <span className="score-pill">{p('连贯度', 'Continuity')}<b>{enc.review.scores.consistency}</b></span>
+                <span className="score-pill">{p('活人感', 'Voice')}<b>{enc.review.scores.character_voice}</b></span>
+                {enc.review.scores.ai_smell !== undefined && (
+                  <span className="score-pill">{p('去AI味', 'Natural')}<b>{enc.review.scores.ai_smell}</b></span>
+                )}
+                {enc.review.scores.twist_and_warmth !== undefined && (
+                  <span className="score-pill">{p('反转温度', 'Twist & Heart')}<b>{enc.review.scores.twist_and_warmth}</b></span>
+                )}
+                <span className="score-pill">{p('回忆呼应', 'Callbacks')}<b>{enc.review.scores.callbacks}</b></span>
               </div>
             </div>
           )}

@@ -1,7 +1,7 @@
 // 干粮记账。每一笔余额变动都写流水，余额和流水必须能对上。
 
 import {
-  BALANCE_CAP_GRAINS, DAILY_JOB_EARN_CAP_GRAINS, SUBSIDY_GRAINS,
+  BALANCE_CAP_GRAINS, DAILY_JOB_EARN_CAP_GRAINS, SUBSIDY_GRAINS, type Lang,
 } from '@pets/shared';
 import type { Db } from './db.ts';
 import { utcDay } from './db.ts';
@@ -25,10 +25,12 @@ export function addGrains(db: Db, uid: string, delta: number, reason: string, re
   });
 }
 
-export function spendGrains(db: Db, uid: string, amount: number, reason: string, refId: string, now: number) {
+export function spendGrains(db: Db, uid: string, amount: number, reason: string, refId: string, now: number, lang: Lang = 'zh') {
   db.tx(() => {
     const user = db.get<{ food_grains: number }>(`SELECT food_grains FROM users WHERE uid = ?`, uid);
-    if (!user || user.food_grains < amount) throw new HttpError(402, '干粮不够了');
+    if (!user || user.food_grains < amount) {
+      throw new HttpError(402, lang === 'en' ? 'Not enough treats left!' : '干粮不够啦');
+    }
     addGrains(db, uid, -amount, reason, refId, now);
   });
 }

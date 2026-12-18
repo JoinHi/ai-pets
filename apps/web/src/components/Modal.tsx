@@ -1,7 +1,7 @@
-// 星布谷地风手账弹窗外壳：
-// 柔和奶油白底 + 虚线页眉 + 圆角图标徽章 + Q弹关闭圆钮 + 胶囊分段标签栏 + 固定底栏。
+// 手账弹窗外壳。
 
 import { useEffect, useRef, type ReactNode } from 'react';
+import { useI18n } from '../i18n.tsx';
 import { Icon, type IconName } from './Icon.tsx';
 
 export type ModalIconTone = 'honey' | 'mint' | 'sky' | 'coral' | 'lavender';
@@ -31,6 +31,7 @@ export function Modal({
   foot?: ReactNode;
   children: ReactNode;
 }) {
+  const { p } = useI18n();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -57,7 +58,7 @@ export function Modal({
             {title}
             {sub && <span className="sub">{sub}</span>}
           </h2>
-          <button type="button" className="close-btn" onClick={onClose} aria-label="关闭" autoFocus>
+          <button type="button" className="close-btn" onClick={onClose} aria-label={p('关闭', 'Close')} autoFocus>
             <Icon name="close" size={18} />
           </button>
         </div>

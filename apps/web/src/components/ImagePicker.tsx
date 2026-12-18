@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { compressDetail, loadImage, pixelate, spriteToBlob } from '../pixel.ts';
 import { Icon } from './Icon.tsx';
 
@@ -23,6 +24,7 @@ export async function uploadPicked(p: PickedImage | null, fallbackDataUrl: strin
 }
 
 export function ImagePicker({ onChange, fallback }: { onChange: (p: PickedImage | null) => void; fallback: string }) {
+  const { p } = useI18n();
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [removeBg, setRemoveBg] = useState(true);
   const [zoom, setZoom] = useState(1);
@@ -58,35 +60,35 @@ export function ImagePicker({ onChange, fallback }: { onChange: (p: PickedImage 
 
   return (
     <div className="field">
-      <span className="label">专属形象图<span className="opt">可选</span></span>
+      <span className="label">{p('专属形象图', 'Custom Picture')}<span className="opt">{p('可选', 'optional')}</span></span>
       <div className="picker">
         <div className="preview-box">
           {img
             ? <canvas ref={previewRef} width={96} height={96} className="px" />
-            : <img src={fallback} width={96} height={96} className="px" alt="默认形象" />}
+            : <img src={fallback} width={96} height={96} className="px" alt={p('默认形象', 'Default sprite')} />}
         </div>
         <div className="controls">
           <span className="meta">
             {img
-              ? '这是它在小木屋里的 32×32 像素样子，原图压缩后会作为高清图鉴展示。'
-              : '照片、手绘、AI 生图都可以，会在本地转成 32×32 像素徽章。不传图就直接用左边的可爱随机形象！'}
+              ? p('这是它在小木屋里的 32×32 像素样子，原图压缩后会作为高清卡片展示。', 'Here is its 32×32 pixel look for the cottage; the compressed original shows in detail cards.')
+              : p('照片、手绘、插画都可以，会在浏览器里自动做成 32×32 像素小图。不传图就直接用左边的可爱随机形象！', 'Photos, doodles, or art all work—pixelated right in your browser into a 32×32 sprite. Leave blank to keep the cute random one!')}
           </span>
           <label className="btn ghost small file-btn">
             <Icon name="sparkle" size={14} />
-            {img ? '换一张图' : '挑选一张图'}
+            {img ? p('换一张图', 'Change Picture') : p('挑一张图', 'Pick a Picture')}
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => void choose(e.target.files?.[0])} />
           </label>
           {img && (
             <>
               <label className="check">
-                <input type="checkbox" checked={removeBg} onChange={(e) => setRemoveBg(e.target.checked)} /> 去掉纯色背景并自动描边
+                <input type="checkbox" checked={removeBg} onChange={(e) => setRemoveBg(e.target.checked)} /> {p('去掉纯色背景并自动描边', 'Remove solid background & outline')}
               </label>
               <label className="slider">
-                <span className="meta">裁剪范围</span>
+                <span className="meta">{p('裁剪范围', 'Zoom crop')}</span>
                 <input type="range" min={0.3} max={1} step={0.05} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
               </label>
               <button type="button" className="link-btn" onClick={() => { setImg(null); detailRef.current = null; }}>
-                恢复随机形象
+                {p('恢复随机形象', 'Use random sprite')}
               </button>
             </>
           )}

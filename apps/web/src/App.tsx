@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { formatFood } from '@pets/shared';
-import { api, auth, ApiError, type Me, type Room } from './api.ts';
+import { api, auth, ApiError, type LoginStatus, type Me, type Room } from './api.ts';
+import { useI18n } from './i18n.tsx';
 import { spriteUrl } from './pixel.ts';
 import { WorldBackdrop } from './components/WorldBackdrop.tsx';
 import { Welcome } from './components/Welcome.tsx';
@@ -32,12 +33,14 @@ function readSky(): SkyTheme {
   return v === 'dusk' || v === 'night' ? v : 'day';
 }
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-
 export function App() {
+  const { lang, p, fmtTime } = useI18n();
   const [me, setMe] = useState<Me | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
-  const [loggedIn, setLoggedIn] = useState(Boolean(auth.token));
+  const [login, setLogin] = useState<LoginStatus | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loggedIn = login?.signedIn;
+  const [result] = useState(() => new URLSearchParams(location.search).get('auth'));
   const [route, setRoute] = useState<ModalRoute>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [openEncounter, setOpenEncounter] = useState<string | null>(null);
@@ -55,13 +58,27 @@ export function App() {
     if (meta) meta.setAttribute('content', SKY_THEME_COLOR[sky]);
   }, [sky]);
 
+  useEffect(() => {
+    let live = true;
+    if (result) history.replaceState(null, '', '/');
+    auth.status().then(status => {
+      if (!live) return;
+      setLogin(status);
+      if (status.linked) auth.clearOldKey();
+      if (result && status.signedIn) setRoute('account');
+    }).catch(() => { if (live) setLoadFailed(true); });
+    return () => { live = false; };
+  }, [result]);
+
   const refresh = useCallback(async () => {
     try {
-      const [m, r] = await Promise.all([api.get<Me>('/api/me'), api.get<Room>('/api/room')]);
+      const { me: m, room: r } = await api.get<{ me: Me; room: Room }>('/api/home');
+      setLoadFailed(false);
       setMe(m);
       setRoom(r);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) { auth.clear(); setLoggedIn(false); }
+      if (e instanceof ApiError && e.status === 401) location.replace('/');
+      else setLoadFailed(true);
     }
   }, []);
 
@@ -70,8 +87,13 @@ export function App() {
   const wandering = Boolean(room?.outing);
   useEffect(() => {
     if (!loggedIn) return;
-    const t = setInterval(() => void refresh(), wandering ? 5000 : 20000);
-    return () => clearInterval(t);
+    const visible = () => { if (!document.hidden) void refresh(); };
+    const t = setInterval(visible, wandering ? 15_000 : 30_000);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', visible);
+    };
   }, [loggedIn, wandering, refresh]);
 
   const notify = useCallback((msg: string) => {
@@ -79,15 +101,16 @@ export function App() {
     setTimeout(() => setToast(null), 2600);
   }, []);
 
-  if (!loggedIn) return <Welcome sky={sky} onDone={() => setLoggedIn(true)} />;
-  if (!me || !room) {
+  if (loadFailed && !me) return <div className="onboarding-page"><button className="btn" onClick={() => location.reload()}>{p('连接失败，点击重试', 'Connection failed. Retry')}</button></div>;
+  if (login && !loggedIn) return <Welcome sky={sky} status={login} failed={!!result} />;
+  if (!login || !me || !room) {
     return (
       <div className="onboarding-page" data-sky={sky}>
         <WorldBackdrop />
         <div className="loading-screen" style={{ position: 'relative', zIndex: 2 }}>
           <div className="loading-pill">
             <Icon name="sparkle" size={18} />
-            <span>正在飞往你的小星球……</span>
+            <span>{p('正在推开小木屋的门……', 'Opening the door to your cottage...')}</span>
           </div>
         </div>
       </div>
@@ -99,26 +122,25 @@ export function App() {
   const out = room.outing;
   const availableGifts = room.items.filter((i) => i.status === 'room' && !i.is_treasured).length;
   const petStatusLabel = !out
-    ? '在家'
+    ? p('在家打盹', 'Home')
     : out.status === 'waiting'
-      ? '街上溜达'
+      ? p('街角溜达', 'Strolling')
       : out.progress?.encounter_status === 'done'
-        ? '回家路上'
-        : '触发奇遇';
+        ? p('回家路上', 'Heading home')
+        : p('奇遇中', 'Adventure!');
 
   const progressPct = out?.progress?.total ? Math.round((out.progress.done / out.progress.total) * 100) : 0;
   const ringR = 46;
   const ringC = 2 * Math.PI * ringR;
   const ringOffset = ringC * (1 - Math.max(0.08, progressPct / 100));
 
-  // 左上角动态便签提示（星布谷地式轻引导）
   let ribbon: { tone: string; icon: IconName; title: string; sub: string; onClick: () => void };
   if (me.unread > 0) {
     ribbon = {
       tone: 'mail',
       icon: 'mail',
-      title: `收到 ${me.unread} 封星海来信`,
-      sub: '点击打开星海信箱查收',
+      title: p(`信箱里有 ${me.unread} 封新来信`, `${me.unread} new letter${me.unread > 1 ? 's' : ''} in mailbox`),
+      sub: p('点这里拆信看看', 'Tap to open your mailbox'),
       onClick: () => setRoute('notes'),
     };
   } else if (out) {
@@ -126,27 +148,33 @@ export function App() {
       tone: 'sky',
       icon: 'compass',
       title: out.status === 'waiting'
-        ? `${pet.name}正在街角溜达`
+        ? p(`${pet.name}正在街角晃悠`, `${pet.name} is strolling the block`)
         : out.progress?.encounter_status === 'done'
-          ? `${pet.name}预计 ${out.return_at ? clock(out.return_at) : '稍后'} 到家`
-          : `奇遇故事撰写中 ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
-      sub: '点击查看星海旅途追踪',
+          ? p(
+              `${pet.name}预计 ${out.return_at ? fmtTime(out.return_at) : '稍后'} 到家`,
+              `${pet.name} gets back around ${out.return_at ? fmtTime(out.return_at) : 'soon'}`,
+            )
+          : p(
+              `奇遇故事赶稿中 ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
+              `Writing the tale ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
+            ),
+      sub: p('点此看看旅途近况', 'Tap to check trip progress'),
       onClick: () => setRoute('outing'),
     };
   } else if (availableGifts < 2) {
     ribbon = {
       tone: 'mint',
       icon: 'gift',
-      title: `还差 ${2 - availableGifts} 件伴手礼`,
-      sub: '去百宝箱做两件礼物就能结伴串门啦',
+      title: p(`再做 ${2 - availableGifts} 件伴手礼`, `Craft ${2 - availableGifts} more gift${2 - availableGifts > 1 ? 's' : ''}`),
+      sub: p('去百宝箱做两件小礼物就能结伴串门啦', 'Make 2 little gifts to go on a pair hangout'),
       onClick: () => setRoute('items'),
     };
   } else {
     ribbon = {
       tone: 'honey',
       icon: 'sparkle',
-      title: `${pet.name}今天精神满满`,
-      sub: '挑两件小礼物送它去星海串门吧',
+      title: p(`${pet.name}今天精神头十足`, `${pet.name} is itching to wander`),
+      sub: p('挑两件小礼物送它出门串门吧', 'Pack two gifts and send them out'),
       onClick: () => setRoute('outing'),
     };
   }
@@ -157,8 +185,8 @@ export function App() {
     <div className={anyModalOpen ? 'game-viewport modal-open' : 'game-viewport'} data-sky={sky}>
       <WorldBackdrop />
 
-      {/* ─── 左上角 HUD：星主宠物铭牌 + 动态便签追踪 ─── */}
-      <aside className="hud-tl" aria-label="宠物状态与备忘">
+      {/* ─── 左上角 HUD：宠物铭牌 + 动态便签 ─── */}
+      <aside className="hud-tl" aria-label={p('宠物状态与备忘', 'Pet status and reminders')}>
         <button type="button" className="pet-badge-pill" onClick={() => setRoute('pet')}>
           <span className="pet-badge-avatar">
             <img src={spriteUrl(pet, pet.pet_id, 'pet')} alt={pet.name} className="px" />
@@ -169,7 +197,9 @@ export function App() {
               <span className="pet-badge-name">{pet.name}</span>
               <span className={out ? 'pet-state-chip out' : 'pet-state-chip'}>{petStatusLabel}</span>
             </span>
-            <span className="pet-badge-owner">星主 {me.nickname} · “{pet.catchphrase}”</span>
+            <span className="pet-badge-owner">
+              {me.nickname} · {lang === 'en' ? `"${pet.catchphrase}"` : `“${pet.catchphrase}”`}
+            </span>
           </span>
         </button>
 
@@ -184,18 +214,18 @@ export function App() {
         </button>
       </aside>
 
-      {/* ─── 右上角 HUD：干粮星罐 + 信箱 + 手账 + 星讯主菜单 ─── */}
-      <aside className="hud-tr" aria-label="快捷功能与主菜单">
+      {/* ─── 右上角 HUD：干粮罐 + 信箱 + 手账 + 菜单 ─── */}
+      <aside className="hud-tr" aria-label={p('快捷功能与主菜单', 'Quick actions and menu')}>
         <div className="hud-tr-row">
           <button
             type="button"
             className="food-pill"
-            title="干粮：送宠物出门需要消耗，点此去星际算力站赚干粮"
+            title={p('干粮：送宠物出门要花干粮，点此去故事小铺帮写赚干粮', 'Treats: used for outings. Tap to earn more at the Story Workshop')}
             onClick={() => setRoute('contribute')}
           >
             <span className="food-pill-ico"><Icon name="grain" size={15} /></span>
             <span className="food-pill-val">{formatFood(me.food_grains)}</span>
-            <span className="food-pill-unit">份干粮</span>
+            <span className="food-pill-unit">{p('份干粮', 'Treats')}</span>
             <span className="food-pill-plus" aria-hidden><Icon name="plus" size={14} /></span>
           </button>
 
@@ -203,42 +233,42 @@ export function App() {
             type="button"
             className="hud-orb"
             onClick={() => setRoute('notes')}
-            aria-label={`星海信箱，${me.unread} 条未读`}
+            aria-label={p(`信箱，${me.unread} 条未读`, `Mailbox, ${me.unread} unread`)}
           >
             <span className="hud-orb-circle">
               <Icon name="mail" size={21} />
               {me.unread > 0 && <span className="hud-badge">{me.unread > 99 ? '99+' : me.unread}</span>}
             </span>
-            <span className="hud-orb-label">信箱</span>
+            <span className="hud-orb-label">{p('信箱', 'Mail')}</span>
           </button>
 
           <button
             type="button"
             className="hud-orb hud-tr-desktop-only"
             onClick={() => setRoute('diary')}
-            aria-label="奇遇手账"
+            aria-label={p('奇遇手账', 'Adventure Journal')}
           >
             <span className="hud-orb-circle">
               <Icon name="book" size={21} />
             </span>
-            <span className="hud-orb-label">手账</span>
+            <span className="hud-orb-label">{p('手账', 'Journal')}</span>
           </button>
 
           <button
             type="button"
             className="hud-orb accent-lavender"
             onClick={() => setRoute('menu')}
-            aria-label="打开星讯总菜单"
+            aria-label={p('打开总菜单', 'Open Pocket Menu')}
           >
             <span className="hud-orb-circle">
               <Icon name="menu" size={21} />
             </span>
-            <span className="hud-orb-label">星讯</span>
+            <span className="hud-orb-label">{p('菜单', 'Menu')}</span>
           </button>
         </div>
       </aside>
 
-      {/* ─── 中央全景舞台：小星球木屋居所 ─── */}
+      {/* ─── 中央全景舞台：小木屋居所 ─── */}
       <main className="stage-center">
         <RoomView
           room={room}
@@ -250,48 +280,48 @@ export function App() {
         />
       </main>
 
-      {/* ─── 左下角 HUD：天色氛围快捷切换 ─── */}
-      <aside className="hud-bl" aria-label="天色切换">
-        <div className="sky-switcher" role="group" aria-label="切换居所天色">
-          <button type="button" className="sky-btn" aria-pressed={sky === 'day'} onClick={() => changeSky('day')} title="晴昼">
-            <Icon name="sun" size={15} /> <span>晴昼</span>
+      {/* ─── 左下角 HUD：天色氛围切换 ─── */}
+      <aside className="hud-bl" aria-label={p('天色切换', 'Sky lighting')}>
+        <div className="sky-switcher" role="group" aria-label={p('切换小木屋天色', 'Switch cottage sky')}>
+          <button type="button" className="sky-btn" aria-pressed={sky === 'day'} onClick={() => changeSky('day')} title={p('晴昼', 'Day')}>
+            <Icon name="sun" size={15} /> <span>{p('晴昼', 'Day')}</span>
           </button>
-          <button type="button" className="sky-btn" aria-pressed={sky === 'dusk'} onClick={() => changeSky('dusk')} title="暖暮">
-            <Icon name="sunset" size={15} /> <span>暖暮</span>
+          <button type="button" className="sky-btn" aria-pressed={sky === 'dusk'} onClick={() => changeSky('dusk')} title={p('暖暮', 'Dusk')}>
+            <Icon name="sunset" size={15} /> <span>{p('暖暮', 'Dusk')}</span>
           </button>
-          <button type="button" className="sky-btn" aria-pressed={sky === 'night'} onClick={() => changeSky('night')} title="星夜">
-            <Icon name="moon" size={15} /> <span>星夜</span>
+          <button type="button" className="sky-btn" aria-pressed={sky === 'night'} onClick={() => changeSky('night')} title={p('星夜', 'Night')}>
+            <Icon name="moon" size={15} /> <span>{p('星夜', 'Night')}</span>
           </button>
         </div>
       </aside>
 
-      {/* ─── 右下角 HUD：星布谷地弧形交互轮盘区 ─── */}
-      <aside className="hud-br" aria-label="核心互动按钮">
-        {/* 卫星按钮 1：布置网格开关 */}
+      {/* ─── 右下角 HUD：核心互动轮盘 ─── */}
+      <aside className="hud-br" aria-label={p('核心互动按钮', 'Primary actions')}>
         <button
           type="button"
           className={`hud-orb sat-btn pos-top${decorateMode ? ' active' : ''}`}
           onClick={() => {
             setDecorateMode((v) => {
-              notify(!v ? '已开启布置模式：拖动摆件对齐网格' : '已退出布置模式');
+              notify(!v
+                ? p('布置模式已开启：拖动摆件就能对齐网格', 'Decorate mode on: drag items to snap to the grid')
+                : p('已退出布置模式', 'Decorate mode off'));
               return !v;
             });
           }}
           aria-pressed={decorateMode}
-          aria-label="布置小家"
+          aria-label={p('布置小家', 'Decorate room')}
         >
           <span className="hud-orb-circle">
             <Icon name="grid" size={20} />
           </span>
-          <span className="hud-orb-label">{decorateMode ? '布置中' : '布置'}</span>
+          <span className="hud-orb-label">{decorateMode ? p('布置中', 'Editing') : p('布置', 'Decor')}</span>
         </button>
 
-        {/* 卫星按钮 2：百宝箱 & 手工礼物 */}
         <button
           type="button"
           className="hud-orb sat-btn pos-diag"
           onClick={() => setRoute('items')}
-          aria-label="百宝箱与做礼物"
+          aria-label={p('百宝箱与做礼物', 'Treasure Box')}
         >
           <span className="hud-orb-circle">
             <Icon name="bag" size={20} />
@@ -301,15 +331,14 @@ export function App() {
               </span>
             )}
           </span>
-          <span className="hud-orb-label">百宝箱</span>
+          <span className="hud-orb-label">{p('百宝箱', 'Box')}</span>
         </button>
 
-        {/* 卫星按钮 3：八卦留言板 */}
         <button
           type="button"
           className="hud-orb sat-btn pos-left"
           onClick={() => setRoute('board')}
-          aria-label="八卦留言板"
+          aria-label={p('软木八卦墙', 'Gossip Board')}
         >
           <span className="hud-orb-circle">
             <Icon name="pin" size={20} />
@@ -319,15 +348,14 @@ export function App() {
               </span>
             )}
           </span>
-          <span className="hud-orb-label">八卦墙</span>
+          <span className="hud-orb-label">{p('八卦墙', 'Gossip')}</span>
         </button>
 
-        {/* 主交互大圆钮：出门串门 / 旅途追踪 */}
         <button
           type="button"
           className={out ? 'primary-action-orb wandering' : 'primary-action-orb'}
           onClick={() => setRoute('outing')}
-          aria-label={out ? '查看旅途进度' : '送宠物出门串门'}
+          aria-label={out ? p('查看旅途进度', 'Check trip progress') : p('送宠物出门串门', 'Send pet out')}
         >
           {out && (
             <svg className="orb-ring-svg" viewBox="0 0 100 100" aria-hidden>
@@ -346,12 +374,12 @@ export function App() {
             </svg>
           )}
           <Icon name={out ? 'compass' : 'door'} size={28} />
-          <span className="orb-title">{out ? '旅途进度' : '出门串门'}</span>
-          <span className="orb-sub">{out ? (out.progress?.total ? `${progressPct}%` : '溜达中') : '1 份干粮'}</span>
+          <span className="orb-title">{out ? p('旅途进度', 'On Trip') : p('出门串门', 'Go Out')}</span>
+          <span className="orb-sub">{out ? (out.progress?.total ? `${progressPct}%` : p('溜达中', 'Roaming')) : p('1 份干粮', '1 Treat')}</span>
         </button>
       </aside>
 
-      {/* ═══════════════════ 各类星布谷地手账弹窗 ═══════════════════ */}
+      {/* ═══════════════════ 手账弹窗 ═══════════════════ */}
 
       {route === 'menu' && (
         <StarMenuModal
@@ -366,8 +394,10 @@ export function App() {
 
       {route === 'outing' && (
         <Modal
-          title={out ? `${pet.name}的星海旅途` : '星海出门准备'}
-          sub={out ? '故事完成后，它会自动带着战利品与八卦回到小家' : '挑选出行方式、打包伴手礼与小纸条'}
+          title={out ? p(`${pet.name}的出门记录`, `${pet.name}'s Trip`) : p('收拾小包袱出门', 'Pack for a Stroll')}
+          sub={out
+            ? p('等故事写好，它就会捧着战利品和八卦跑回家', 'Once the tale wraps up, they will trot home with loot & gossip')
+            : p('选好出门方式、装上伴手礼，临走再塞张小叮嘱', 'Pick a mode, pack gifts, and slip in a parting tip')}
           icon={out ? 'compass' : 'door'}
           iconTone={out ? 'sky' : 'honey'}
           onClose={() => setRoute(null)}
@@ -386,8 +416,8 @@ export function App() {
 
       {route === 'diary' && (
         <Modal
-          title="奇遇手账"
-          sub="翻看每一次出门的像素小剧场、悄悄话和街角传说"
+          title={p('奇遇手账', 'Adventure Journal')}
+          sub={p('重温每一次出门的像素小剧场、嘴硬日记和悄悄话', 'Replay mini-shows, biased pet diaries, and private whispers')}
           icon="book"
           iconTone="sky"
           onClose={() => setRoute(null)}
@@ -408,8 +438,8 @@ export function App() {
 
       {route === 'board' && (
         <Modal
-          title="软木八卦墙"
-          sub="钉上主人小八卦让宠物传出去，越传越离谱"
+          title={p('软木八卦墙', 'Cork Gossip Board')}
+          sub={p('钉上关于你的小八卦让宠物传出去，越传越离谱', 'Pin tiny rumors about yourself—they mutate wilder every handoff')}
           icon="pin"
           iconTone="coral"
           onClose={() => setRoute(null)}
@@ -420,14 +450,14 @@ export function App() {
 
       {route === 'contribute' && (
         <Modal
-          title="星际算力站"
-          sub="让你的 AI 编程助手或本地模型接单写奇遇，赚取干粮"
+          title={p('故事小铺', 'Story Workshop')}
+          sub={p('让你的 AI 助手帮别家小宠物写故事，顺手赚出门干粮', 'Let your AI helper write stories for neighbors and earn treats')}
           icon="bolt"
           iconTone="lavender"
           wide
           onClose={() => setRoute(null)}
         >
-          <ContributePanel onOpenEncounter={(id) => setOpenEncounter(id)} notify={notify} />
+          <ContributePanel key={me.uid} uid={me.uid} onOpenEncounter={(id) => setOpenEncounter(id)} notify={notify} />
         </Modal>
       )}
 
@@ -454,11 +484,12 @@ export function App() {
           me={me}
           notify={notify}
           onClose={() => setRoute(null)}
-          onLogout={() => { auth.clear(); setRoute(null); setLoggedIn(false); setMe(null); setRoom(null); }}
+          status={login}
+          result={result}
+          onLogout={() => void auth.logout().catch(e => notify(e.message))}
         />
       )}
 
-      {/* 顶层详情弹窗：可叠加在任意列表上方 */}
       {openItem && (
         <ItemDetailModal
           itemId={openItem}

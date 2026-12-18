@@ -14,7 +14,7 @@ export interface Server { base: string; app: App; close(): Promise<void> }
 export async function start(overrides: Partial<Config> = {}): Promise<Server> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-test-'));
   const config = loadConfig({
-    dataDir, port: 0, minWanderSec: 0, pairTimeoutSec: 3600, officialDelaySec: 0,
+    dataDir, devSignup: true, registrationMode: 'open', registrationCap: 100, dailyCap: 100, linuxDo: null, turnstile: null, port: 0, minWanderSec: 0, pairTimeoutSec: 3600, officialDelaySec: 0,
     officialWorkerToken: null, workerIndependence: 'strict', dedupeThreshold: 0.85, webDistDir: path.join(dataDir, 'no-web'), ...overrides,
   });
   const app = await buildApp(config);
@@ -58,9 +58,16 @@ export async function player(s: Server, name: string, opts: { secret?: string; i
   return { token, uid, petId: pet.pet_id as string, items, secretId };
 }
 
-export async function workerToken(s: Server, name: string, kind: 'cli' | 'mcp' = 'cli') {
+// Only tests provision mock keys for the internal Worker protocol.
+export async function mockWorker(s: Server, userToken: string) {
+  const w = await ok(s, 'POST', '/api/workers', userToken, { name: '测试写手' });
+  s.app.db.run(`UPDATE workers SET kind = 'mock' WHERE worker_id = ?`, w.worker_id);
+  return w;
+}
+
+export async function workerToken(s: Server, name: string, kind: 'mock' | 'mcp' = 'mock') {
   const { token } = await ok(s, 'POST', '/api/auth/register', undefined, { nickname: name });
-  const w = await ok(s, 'POST', '/api/workers', token, { name: `${name}的电脑`, kind });
+  const w = kind === 'mock' ? await mockWorker(s, token) : await ok(s, 'POST', '/api/workers', token, { name, kind });
   return { userToken: token as string, workerToken: w.token as string };
 }
 

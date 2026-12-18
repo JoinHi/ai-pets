@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { JobPayload } from '@pets/shared';
 import { mockOutput } from '../../worker/src/mock.ts';
-import { call, ok, player, runWorkers, start, until, workerToken } from './helpers.ts';
+import { call, mockWorker, ok, player, runWorkers, start, until, workerToken } from './helpers.ts';
 
 test('结伴奇遇：完整流水线、交换、八卦变异、记忆、奖励、权限', async () => {
   const s = await start({ allowSelfWork: false });
@@ -15,14 +15,14 @@ test('结伴奇遇：完整流水线、交换、八卦变异、记忆、奖励�
     await ok(s, 'POST', '/api/outings', bob.token, { mode: 'pair', item_ids: bob.items.slice(0, 2), secret_id: bob.secretId });
 
     // 主人自己的 Worker 不能给自家宠物干活：池里只有 alice 和 bob，任何配对都包含 alice 的宠物
-    const aliceWorker = await ok(s, 'POST', '/api/workers', alice.token, { name: '煤球家的电脑' });
+    const aliceWorker = await mockWorker(s, alice.token);
     assert.equal((await ok(s, 'POST', '/api/jobs/claim', aliceWorker.token, { wait_sec: 0 })).job, null);
 
     // 宠物在外时不能再出门，干粮已扣
     assert.equal((await call(s, 'POST', '/api/outings', alice.token, { mode: 'solo', item_ids: [] })).status, 409);
     assert.equal((await ok(s, 'GET', '/api/me', alice.token)).food_grains, 200);
 
-    const writers = await Promise.all(Array.from({ length: 10 }, (_, i) => workerToken(s, `写手${i + 1}`)));
+    const writers = await Promise.all(Array.from({ length: 16 }, (_, i) => workerToken(s, `写手${i + 1}`)));
     const crew = runWorkers(s, writers.map((w) => w.workerToken));
     await until(async () => (await ok(s, 'GET', '/api/room', alice.token)).outing === null
       && (await ok(s, 'GET', '/api/room', bob.token)).outing === null);
@@ -114,7 +114,7 @@ test('独行奇遇：从漂流瓶池捡到别人放生的物品，造物者收�
     await ok(s, 'POST', `/api/items/${carol.items[0]}/release`, carol.token);
     await ok(s, 'POST', '/api/outings', dave.token, { mode: 'solo', item_ids: [] });
 
-    const writers = await Promise.all(Array.from({ length: 10 }, (_, i) => workerToken(s, `写手${i + 1}`)));
+    const writers = await Promise.all(Array.from({ length: 16 }, (_, i) => workerToken(s, `写手${i + 1}`)));
     const crew = runWorkers(s, writers.map((w) => w.workerToken));
     await until(async () => (await ok(s, 'GET', '/api/room', dave.token)).outing === null);
     await crew.stop();
@@ -192,7 +192,7 @@ test('严格模式节点太少时，挂单超时后放宽独立性，不会卡�
 });
 
 test('锁超时：任务被重新派发，原 Worker 不能再提交', async () => {
-  const s = await start({ lockSec: 1, workerIndependence: 'off' });
+  const s = await start({ lockSec: 1, workerIndependence: 'off', outlineCandidates: 1 });
   try {
     const alice = await player(s, '煤球');
     await ok(s, 'POST', '/api/outings', alice.token, { mode: 'solo', item_ids: [] });
@@ -216,7 +216,7 @@ test('测试模式：默认允许自己处理自家宠物的任务', async () =>
   try {
     const alice = await player(s, '煤球');
     await ok(s, 'POST', '/api/outings', alice.token, { mode: 'solo', item_ids: [] });
-    const aliceWorker = await ok(s, 'POST', '/api/workers', alice.token, { name: '自己的助手', kind: 'mcp' });
+    const aliceWorker = await mockWorker(s, alice.token);
     const crew = runWorkers(s, [aliceWorker.token]);
     await until(async () => (await ok(s, 'GET', '/api/room', alice.token)).outing === null);
     await crew.stop();

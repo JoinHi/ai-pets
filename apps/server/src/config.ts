@@ -1,13 +1,22 @@
 import path from 'node:path';
+import { z } from 'zod';
+
+export const modes = z.enum(['closed', 'invite', 'limited', 'waitlist', 'open']);
+export type Mode = z.infer<typeof modes>;
+export const cap = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().max(10_000_000));
 
 export interface Config {
   port: number;
   host: string;
   dataDir: string;
-  /** 宠物最短流浪时长：故事再快写完，也要在外面待满这么久才回家（测试期默认 0，写完立刻回家；正式上线可设 MIN_WANDER_SEC=14400）。 */
+  /** 宠物最短流浪时长：故事再快写完，也要在外面待满这么久才回家（测试期默认 0，正式上线可设 MIN_WANDER_SEC=14400）。 */
   minWanderSec: number;
   /** 结伴出门超过这么久还没配上对，转为独行奇遇。 */
   pairTimeoutSec: number;
+  /** 结伴配对时等待同语言伙伴的优先窗口（秒）；超时后启用跨语言兜底“双语罗生门”。 */
+  crossLangWaitSec: number;
+  /** 大纲候选份数（方案三默认 2 份竞优，设为 1 可跳过竞优直出）。 */
+  outlineCandidates: number;
   /** 官方保底 Worker 只领等待超过这么久的任务和出门。 */
   officialDelaySec: number;
   officialWorkerToken: string | null;
@@ -18,7 +27,7 @@ export interface Config {
   maxSubmitRetries: number;
   /** MCP 接单：由玩家的 AI 助手手动写稿，锁定时间更长。 */
   mcpLockSec: number;
-  /** MCP 接单：每个 Worker 每小时最多领几单（0 表示不限）。 */
+  /** MCP 接单：每个账号每小时最多领几单（0 表示不限）。 */
   mcpMaxJobsPerHour: number;
   maxReviewRounds: number;
   /** 是否允许接取和自己宠物相关的任务（测试期默认开启，上线后可设 ALLOW_SELF_WORK=false 关闭）。 */
@@ -30,7 +39,16 @@ export interface Config {
   /** 日记与历史日记的相似度超过这个值视为模板化输出。 */
   dedupeThreshold: number;
   wildItemsPerDay: number;
-  inviteCode: string | null;
+  devSignup: boolean;
+  publicOrigin: string;
+  linuxDo: { id: string; secret: string } | null;
+  turnstile: { siteKey: string; secret: string } | null;
+  authSocket: string | null;
+  registrationMode: Mode;
+  registrationCap: number;
+  dailyCap: number;
+  minTrust: number;
+  trustLocalProxy: boolean;
   webDistDir: string;
 }
 
@@ -44,12 +62,22 @@ function num(name: string, def: number): number {
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const root = path.resolve(import.meta.dirname, '../../..');
+  const env = process.env;
+  const dev = env.NODE_ENV === 'development';
+  const id = env.LINUXDO_CLIENT_ID?.trim();
+  const secret = env.LINUXDO_CLIENT_SECRET?.trim();
+  const siteKey = env.TURNSTILE_SITE_KEY?.trim();
+  const turnSecret = env.TURNSTILE_SECRET?.trim();
+  if (env.INVITE_CODE) throw new Error('已停用共享 INVITE_CODE，请移除该配置，改由 admissions.ts 签发一次性邀请码');
+  if (!!id !== !!secret || !!siteKey !== !!turnSecret) throw new Error('登录或人机验证配置不完整');
   const base: Config = {
     port: num('PORT', 8787),
     host: process.env.HOST ?? '127.0.0.1',
     dataDir: path.resolve(process.env.DATA_DIR ?? path.join(root, 'data')),
     minWanderSec: num('MIN_WANDER_SEC', 0),
     pairTimeoutSec: num('PAIR_TIMEOUT_SEC', 12 * 3600),
+    crossLangWaitSec: num('CROSS_LANG_WAIT_SEC', 120),
+    outlineCandidates: Math.max(1, Math.min(2, num('OUTLINE_CANDIDATES', 2))),
     officialDelaySec: num('OFFICIAL_DELAY_SEC', 600),
     officialWorkerToken: process.env.OFFICIAL_WORKER_TOKEN || null,
     lockSec: num('LOCK_SEC', 300),
@@ -64,8 +92,24 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     strictRelaxSec: num('STRICT_RELAX_SEC', 600),
     dedupeThreshold: num('DEDUPE_THRESHOLD', 0.6),
     wildItemsPerDay: num('WILD_ITEMS_PER_DAY', 20),
-    inviteCode: process.env.INVITE_CODE || null,
+    devSignup: dev && !id,
+    linuxDo: id && secret ? { id, secret } : null,
+    turnstile: siteKey && turnSecret ? { siteKey, secret: turnSecret } : null,
+    publicOrigin: env.PUBLIC_ORIGIN || (dev ? 'http://localhost:5173' : 'https://game.luminthra.com'),
+    authSocket: env.AUTH_SOCKET || null,
+    trustLocalProxy: env.TRUST_LOCAL_PROXY === 'true',
+    registrationMode: modes.parse(env.REGISTRATION_MODE ?? 'open'),
+    registrationCap: cap.parse(env.REGISTRATION_CAP ?? '1000'),
+    dailyCap: cap.parse(env.REGISTRATION_DAILY_CAP ?? '0'),
+    minTrust: z.coerce.number().int().min(0).max(4).parse(env.LINUXDO_MIN_TRUST ?? 1),
     webDistDir: path.join(root, 'apps/web/dist'),
   };
-  return { ...base, ...overrides };
+  const config = { ...base, ...overrides };
+  const url = new URL(config.publicOrigin);
+  if (url.origin !== config.publicOrigin || (url.protocol !== 'https:' &&
+      !(dev && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) {
+    throw new Error('PUBLIC_ORIGIN 必须是 HTTPS 源地址，不含路径或末尾斜线');
+  }
+  if (config.devSignup && !['localhost', '127.0.0.1', '::1'].includes(config.host)) throw new Error('开发注册仅限本机');
+  return config;
 }

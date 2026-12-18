@@ -1,11 +1,39 @@
-// 前端 API 客户端。登录令牌只存在本地浏览器。
+// 前端 API 客户端。登录会话使用 HttpOnly Cookie，每次请求自动附带当前语言 X-Lang。
+
+import type { Lang } from '@pets/shared';
 
 const TOKEN_KEY = 'pets_token';
+let currentLang: Lang = 'zh';
+
+export function setApiLang(lang: Lang) {
+  currentLang = lang;
+}
+
+export interface LoginStatus {
+  signedIn: boolean;
+  linked: boolean;
+  linuxdo: boolean;
+  development: boolean;
+  pending: boolean;
+  inviteRequired: boolean;
+  waiting: boolean;
+  siteKey: string | null;
+  mode: 'closed' | 'invite' | 'limited' | 'waitlist' | 'open';
+  reason: 'closed' | 'daily' | 'full' | 'waitlist' | null;
+}
 
 export const auth = {
-  get token() { return localStorage.getItem(TOKEN_KEY); },
-  set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
-  clear() { localStorage.removeItem(TOKEN_KEY); },
+  get oldKey() { return localStorage.getItem(TOKEN_KEY); },
+  clearOldKey() { localStorage.removeItem(TOKEN_KEY); },
+  status: () => api.get<LoginStatus>('/api/auth/status'),
+  async start(link: boolean) {
+    const { url } = await api.post<{ url: string }>('/api/auth/linuxdo/start', { link });
+    location.assign(url);
+  },
+  async logout() {
+    await api.post('/api/auth/logout');
+    location.replace('/');
+  },
 };
 
 export class ApiError extends Error {
@@ -17,14 +45,16 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown, raw?: { data: Blob; type: string }): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (auth.token) headers.authorization = `Bearer ${auth.token}`;
+  const headers: Record<string, string> = { 'x-lang': currentLang, 'x-pets': '1' };
   let payload: BodyInit | undefined;
   if (raw) { headers['content-type'] = raw.type; payload = raw.data; }
   else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(path, { method, headers, body: payload });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `请求失败（${res.status}）`);
+  if (!res.ok) {
+    const fallback = currentLang === 'en' ? `Request failed (${res.status})` : `请求失败（${res.status}）`;
+    throw new ApiError(res.status, (data as { error?: string }).error ?? fallback);
+  }
   return data as T;
 }
 
@@ -46,6 +76,7 @@ export interface Pet {
   personality: string;
   catchphrase: string;
   hidden_obsession: string;
+  voice_notes?: string[];
   pixel_icon_url: string | null;
   detail_image_url: string | null;
   status: 'home' | 'wandering';
@@ -92,6 +123,7 @@ export interface Outing {
   encounter_id: string | null;
   status: 'waiting' | 'in_encounter' | 'returned';
   mode: 'pair' | 'solo';
+  lang?: Lang;
   started_at: number;
   return_at: number | null;
   progress: { done: number; total: number; encounter_status: string } | null;
@@ -126,6 +158,8 @@ export interface EncounterBrief {
   encounter_id: string;
   title: string;
   kind: 'pair' | 'solo';
+  lang?: Lang;
+  bilingual_mode?: boolean;
   location: string;
   hook: string;
   finished_at: number;

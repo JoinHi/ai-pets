@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import { LIMITS, OUTING_COST_GRAINS, formatFood } from '@pets/shared';
 import { api, type Me, type Room } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
 import { Icon } from './Icon.tsx';
 
 const minutesSince = (ms: number) => Math.max(0, Math.round((Date.now() - ms) / 60000));
-const clock = (ms: number) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-const STAGE_LABELS = ['大纲', '分幕', '八卦变异', '日记', '物品传说', '审稿', '记忆整理'] as const;
 
 export function OutingPanel({
   me,
@@ -25,6 +24,7 @@ export function OutingPanel({
   onGoItems?: () => void;
   onGoBoard?: () => void;
 }) {
+  const { lang, p, fmtTime } = useI18n();
   const [mode, setMode] = useState<'pair' | 'solo'>('pair');
   const [items, setItems] = useState<string[]>([]);
   const [secret, setSecret] = useState<string>('');
@@ -34,12 +34,16 @@ export function OutingPanel({
   const pet = room.pet!;
   const out = room.outing;
 
+  const stageLabels = lang === 'en'
+    ? ['Story Pitch', 'Scenes', 'Gossip', 'Voice Polish', 'Diaries', 'Mini-Show', 'Review', 'Memories']
+    : ['双大纲竞选', '写分幕', '传八卦', '去AI润色', '写日记', '排小剧场', '审稿', '长进记忆'];
+
   if (out) {
-    const p = out.progress;
-    const pct = p && p.total ? Math.round((p.done / p.total) * 100) : 0;
-    const writing = out.status === 'in_encounter' && p?.encounter_status !== 'done';
-    const done = out.status === 'in_encounter' && p?.encounter_status === 'done';
-    const doneStageCount = done ? STAGE_LABELS.length : Math.round((pct / 100) * STAGE_LABELS.length);
+    const prog = out.progress;
+    const pct = prog && prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
+    const writing = out.status === 'in_encounter' && prog?.encounter_status !== 'done';
+    const done = out.status === 'in_encounter' && prog?.encounter_status === 'done';
+    const doneStageCount = done ? stageLabels.length : Math.round((pct / 100) * stageLabels.length);
 
     return (
       <>
@@ -50,10 +54,18 @@ export function OutingPanel({
             </div>
             <div>
               <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--ink)' }}>
-                {pet.name}正在{out.mode === 'pair' ? '结伴串门' : '独自探险'}
+                {out.mode === 'pair'
+                  ? p(`${pet.name}正在结伴串门`, `${pet.name} is out on a pair hangout`)
+                  : p(`${pet.name}正在独自探险`, `${pet.name} is on a solo stroll`)}
               </h3>
               <p className="hint" style={{ marginTop: 2 }}>
-                已出发 {minutesSince(out.started_at)} 分钟 · {out.status === 'waiting' ? '等待配对与算力接单' : done ? '故事已写完，正往回赶' : 'AI 写手接力创作中'}
+                {p(`已出发 ${minutesSince(out.started_at)} 分钟`, `Out for ${minutesSince(out.started_at)} min`)} · {
+                  out.status === 'waiting'
+                    ? p('街角闲逛中，等着撞见小伙伴', 'Wandering the street, waiting to bump into a friend')
+                    : done
+                      ? p('故事写好啦，正往小木屋跑', 'Tale is done—trotting back home!')
+                      : p('街坊写手们正在一笔一笔把故事写完', 'Neighborhood writers are stitching the tale together')
+                }
               </p>
             </div>
           </div>
@@ -61,20 +73,28 @@ export function OutingPanel({
           {out.status === 'waiting' && (
             <p className="hint">
               {out.mode === 'pair'
-                ? '正在星海街角闲逛，等着撞见另一只同样出门的宠物。只要有其他玩家（或官方保底节点）贡献算力，奇遇就会立刻开写！'
-                : '一个人背着小包袱去探险了，等待算力节点接单写下它的街角奇遇。'}
+                ? p(
+                    '小家伙正在老街晃悠，优先撞见同语言的小伙伴；等久了也会跨语言奇遇，上演超好笑的“双语罗生门”！只要故事小铺有写手接单就会马上开写。',
+                    'Your pet is roaming the block—matching same-language pals first, or kicking off a hilarious cross-language "Bilingual Rashomon" if nobody else is around!',
+                  )
+                : p(
+                    '一个人背着小包袱溜达去啦，等故事小铺的写手接单就能写下它的街角奇遇。',
+                    'Off exploring with a tiny satchel! A writer from the Story Workshop will pick up their tale shortly.',
+                  )}
             </p>
           )}
 
           {writing && (
             <>
-              <p className="hint">它在外面遇到事了！故事正由社区算力一道一道接力写成：</p>
-              <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="写作进度">
+              <p className="hint">{p('它在外面撞见大事啦！故事正经过多轮精修慢慢写成：', 'Something happened out there! The story is going through our craft pipeline:')}</p>
+              <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={p('写作进度', 'Story progress')}>
                 <div style={{ width: `${pct}%` }} />
               </div>
-              <p className="meta">已完成 {p?.done ?? 0} / {p?.total ?? '?'} 道工序（{pct}%）</p>
+              <p className="meta">
+                {p(`已完成 ${prog?.done ?? 0} / ${prog?.total ?? '?'} 个小节（${pct}%）`, `Completed ${prog?.done ?? 0} / ${prog?.total ?? '?'} chapters (${pct}%)`)}
+              </p>
               <div className="steps">
-                {STAGE_LABELS.map((label, idx) => (
+                {stageLabels.map((label, idx) => (
                   <span key={label} className={idx < doneStageCount ? 'done' : undefined}>
                     {idx < doneStageCount ? '✓ ' : ''}{label}
                   </span>
@@ -85,19 +105,22 @@ export function OutingPanel({
 
           {done && (
             <p style={{ fontWeight: 700, color: 'var(--ink)' }}>
-              故事已经写好啦！{pet.name}正捧着收获往小木屋赶，预计 <b>{out.return_at ? clock(out.return_at) : '稍后'}</b> 到家。
+              {p(
+                `故事已经写好啦！${pet.name}正捧着战利品往家赶，预计 ${out.return_at ? fmtTime(out.return_at) : '稍后'} 推门回家。`,
+                `The tale is ready! ${pet.name} is trotting home with their loot—expected around ${out.return_at ? fmtTime(out.return_at) : 'soon'}.`,
+              )}
             </p>
           )}
         </div>
 
         <div className="empty" style={{ marginTop: 16 }}>
-          回家后会自动给你寄一封星海来信，并在「奇遇手账」里解锁小剧场与悄悄话。
+          {p('回家后信箱会自动亮起新来信，在「奇遇手账」里就能看像素小剧场、嘴硬日记和悄悄话。', 'Once they are back, a fresh letter pops into your Mailbox—unlocking the pixel mini-show, diary, and private whisper!')}
         </div>
 
         <div className="earn-tip">
-          <p>等待的时候，可以让你的 AI 编程助手去帮别人家的宠物写奇遇，顺便赚下次出门的干粮！</p>
+          <p>{p('等它回家的时候，可以让你的 AI 助手去故事小铺帮别家写奇遇，顺手赚下次出门的干粮！', 'While waiting, let your AI helper write stories for neighbors in the Story Workshop to earn Treats!')}</p>
           <button type="button" className="btn small" onClick={onEarn}>
-            <Icon name="bolt" size={15} /> 去算力站接单
+            <Icon name="bolt" size={15} /> {p('去故事小铺', 'Story Workshop')}
           </button>
         </div>
       </>
@@ -119,9 +142,9 @@ export function OutingPanel({
     setBusy(true);
     setError(null);
     try {
-      await api.post('/api/outings', { mode, item_ids: items, secret_id: secret || null, tip: tip || null });
+      await api.post('/api/outings', { mode, item_ids: items, secret_id: secret || null, tip: tip || null, lang });
       setItems([]); setSecret(''); setTip('');
-      notify(`${pet.name}背上小包袱出门啦！`);
+      notify(p(`${pet.name}背上小包袱出门溜达啦！`, `${pet.name} shouldered their little satchel and headed out!`));
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -131,46 +154,48 @@ export function OutingPanel({
   }
 
   const blocker = poor
-    ? '干粮不够啦，让 AI 助手去算力站接单写故事就能赚！'
+    ? p('干粮不够啦，去故事小铺帮写几段就能赚回来！', 'Not enough Treats—head to the Story Workshop to earn some!')
     : items.length < needItems
-      ? `结伴奇遇需要带 ${needItems} 到 3 件伴手礼，还差 ${needItems - items.length} 件。`
+      ? p(`结伴串门要带 ${needItems} 到 3 件伴手礼，还差 ${needItems - items.length} 件。`, `Pack ${needItems}–3 gifts for a pair hangout (${needItems - items.length} more needed).`)
       : null;
 
   return (
     <form onSubmit={go}>
       <div className="section">
-        <div className="sec-head"><h3>选择出行方式</h3></div>
-        <div className="mode-grid" role="radiogroup" aria-label="出门方式">
+        <div className="sec-head"><h3>{p('选一种出门方式', 'Choose an Outing')}</h3></div>
+        <div className="mode-grid" role="radiogroup" aria-label={p('出门方式', 'Outing mode')}>
           <button type="button" role="radio" className="mode" aria-checked={mode === 'pair'} onClick={() => setMode('pair')}>
             <div className="mode-top">
               <span className="mode-ico"><Icon name="sparkle" size={19} /></span>
               <span className="mode-check" aria-hidden>{mode === 'pair' && <Icon name="check" size={14} />}</span>
             </div>
-            <b>结伴奇遇</b>
-            <span>撞见别人家的小宠物，交换伴手礼、互传离谱八卦</span>
+            <b>{p('结伴串门', 'Pair Hangout')}</b>
+            <span>{p('撞见别人家的小宠物，交换伴手礼、互传离谱八卦', 'Bump into another player\'s pet, swap gifts, and trade rumors')}</span>
           </button>
           <button type="button" role="radio" className="mode solo" aria-checked={mode === 'solo'} onClick={() => setMode('solo')}>
             <div className="mode-top">
               <span className="mode-ico"><Icon name="compass" size={19} /></span>
               <span className="mode-check" aria-hidden>{mode === 'solo' && <Icon name="check" size={14} />}</span>
             </div>
-            <b>独自探险</b>
-            <span>偶遇街角 NPC，还有机会捡回漂流瓶或野生物品</span>
+            <b>{p('独自探险', 'Solo Stroll')}</b>
+            <span>{p('偶遇街角怪街坊，还有机会捡回漂流瓶或神秘小物', 'Meet eccentric local NPCs and maybe bring home a street find')}</span>
           </button>
         </div>
       </div>
 
       <div className="section">
         <div className="sec-head">
-          <h3>打包伴手礼</h3>
-          <span className="aside">{mode === 'pair' ? '需 2~3 件' : '最多 3 件，可不带'} · 已选 {items.length}</span>
+          <h3>{p('打包伴手礼', 'Pack Little Gifts')}</h3>
+          <span className="aside">
+            {mode === 'pair' ? p('需 2~3 件', 'Pick 2–3') : p('最多 3 件，可不带', 'Up to 3, optional')} · {p(`已选 ${items.length}`, `${items.length} picked`)}
+          </span>
         </div>
         {available.length === 0 ? (
           <div className="empty">
-            <p>小木屋里还没有能带出门的伴手礼（珍藏品不会被带走）。</p>
+            <p>{p('小木屋里还没有能带出门的伴手礼（珍藏宝贝会自动留在家里）。', 'No packable gifts in your room yet (keepsakes stay safely at home).')}</p>
             {onGoItems && (
               <button type="button" className="btn mint small" style={{ marginTop: 10 }} onClick={onGoItems}>
-                <Icon name="gift" size={15} /> 去百宝箱做礼物
+                <Icon name="gift" size={15} /> {p('去百宝箱做礼物', 'Craft a Gift')}
               </button>
             )}
           </div>
@@ -201,20 +226,20 @@ export function OutingPanel({
 
       <div className="section">
         <div className="sec-head">
-          <h3>塞一条八卦进兜里</h3>
-          <span className="aside">{secret ? '已带 1 条 · 再点可取消' : '可选 · 不带也行'}</span>
+          <h3>{p('塞一条八卦进兜里', 'Tuck In a Gossip Note')}</h3>
+          <span className="aside">{secret ? p('已选 1 条 · 再点取消', '1 picked · tap to clear') : p('可选 · 不带也行', 'Optional')}</span>
         </div>
         {secrets.length === 0 ? (
           <div className="empty" style={{ padding: '14px 16px' }}>
-            <span>八卦墙还是空的，</span>
+            <span>{p('八卦墙还空空的，', 'Your Gossip Board is empty—')}</span>
             {onGoBoard ? (
               <button type="button" className="link-btn" style={{ padding: '0 4px' }} onClick={onGoBoard}>
-                先去钉一条八卦 →
+                {p('先去钉一条八卦 →', 'pin a rumor first →')}
               </button>
-            ) : '可以先去八卦墙写一条。'}
+            ) : p('可以先去八卦墙写一条。', 'pin one on the Gossip Board first.')}
           </div>
         ) : (
-          <div className="secret-pick-list" role="radiogroup" aria-label="带一条八卦">
+          <div className="secret-pick-list" role="radiogroup" aria-label={p('带一条八卦', 'Pick a gossip note')}>
             {secrets.map((s) => {
               const active = secret === s.secret_id;
               return (
@@ -230,7 +255,11 @@ export function OutingPanel({
                     {active && <Icon name="check" size={13} />}
                   </span>
                   <span className="secret-pick-text">
-                    {s.generation > 0 && <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>第 {s.generation} 手</span>}
+                    {s.generation > 0 && (
+                      <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>
+                        {p(`第 ${s.generation} 手`, `Gen ${s.generation}`)}
+                      </span>
+                    )}
                     {s.current_text}
                   </span>
                 </button>
@@ -242,15 +271,18 @@ export function OutingPanel({
 
       <div className="section">
         <label className="field" style={{ marginBottom: 0 }}>
-          <span className="label">主人锦囊<span className="opt">可选 · 出门前叮嘱一句</span></span>
+          <span className="label">
+            {p('临行小叮嘱', 'Parting Tip')}
+            <span className="opt">{p('可选 · 出门前嘱咐一句', 'optional')}</span>
+          </span>
           <input
             type="text"
             value={tip}
             onChange={(e) => setTip(e.target.value)}
             maxLength={LIMITS.tip}
-            placeholder="别再被甜言蜜语骗走好东西了"
+            placeholder={p('别再被两句好话哄走好东西啦', 'Do not get sweet-talked out of your good trinkets again')}
           />
-          <span className="help">它可能会乖乖照做，也可能完全会错意。</span>
+          <span className="help">{p('它可能会乖乖记在心里，也可能完全会错意并歪打正着。', 'They might obey—or hilariously misread it in a way that somehow works out.')}</span>
         </label>
       </div>
 
@@ -258,16 +290,20 @@ export function OutingPanel({
 
       <div className="submit-bar">
         <p className={blocker && poor ? 'note warn' : 'note'}>
-          {blocker ?? <>消耗 <b>{formatFood(cost)}</b> 份干粮，出发后还剩 {formatFood(me.food_grains - cost)} 份</>}
+          {blocker ?? (
+            lang === 'en'
+              ? <>Costs <b>{formatFood(cost)}</b> Treat ({formatFood(me.food_grains - cost)} left after)</>
+              : <>消耗 <b>{formatFood(cost)}</b> 份干粮，出发后还剩 {formatFood(me.food_grains - cost)} 份</>
+          )}
         </p>
         {poor ? (
           <button type="button" className="btn big" onClick={onEarn}>
-            <Icon name="bolt" size={17} /> 去接单赚干粮
+            <Icon name="bolt" size={17} /> {p('去故事小铺赚干粮', 'Earn Treats')}
           </button>
         ) : (
           <button className="btn big" disabled={busy || items.length < needItems}>
             <Icon name="door" size={17} />
-            {busy ? '正在打包出发……' : `送${pet.name}出门`}
+            {busy ? p('正在打包出发……', 'Packing satchel...') : p(`送${pet.name}出门`, `Send ${pet.name} Out`)}
           </button>
         )}
       </div>

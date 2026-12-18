@@ -1,21 +1,24 @@
-// 星主通行证弹窗：展示星主昵称、干粮、信誉、登录令牌，使用内联退出确认替代原生 confirm。
+// 小屋钥匙卡弹窗：展示昵称、干粮、口碑和登录钥匙。
 
 import { useState } from 'react';
 import { formatFood } from '@pets/shared';
-import { auth, type Me } from '../api.ts';
+import { api, auth, type LoginStatus, type Me } from '../api.ts';
+import { useI18n } from '../i18n.tsx';
 import { Modal } from './Modal.tsx';
 import { Icon } from './Icon.tsx';
 
-export function AccountModal({ me, onClose, onLogout, notify }: {
-  me: Me; onClose: () => void; onLogout: () => void; notify: (m: string) => void;
+export function AccountModal({ status, result, me, onClose, onLogout, notify }: {
+  status: LoginStatus; result: string | null; me: Me; onClose: () => void; onLogout: () => void; notify: (m: string) => void;
 }) {
-  const [shown, setShown] = useState(false);
+  const { p } = useI18n();
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
   const [confirmOut, setConfirmOut] = useState(false);
 
   return (
     <Modal
       title={me.nickname}
-      sub="星主通行证"
+      sub={p('小屋钥匙卡', 'Cottage Keycard')}
       icon="user"
       iconTone="honey"
       narrow
@@ -23,13 +26,13 @@ export function AccountModal({ me, onClose, onLogout, notify }: {
       foot={
         confirmOut ? (
           <div className="confirm-card">
-            <p>退出后必须用「登录令牌」才能回到这间小星球，确认已经保存好了吗？</p>
-            <button type="button" className="btn ghost small" onClick={() => setConfirmOut(false)}>先留着</button>
-            <button type="button" className="btn coral small" onClick={onLogout}>确认退出</button>
+            <p>{status.linked ? p('下次用 LINUX DO 登录即可回家。', 'Use LINUX DO to sign back in.') : p('退出后必须用这串「登录钥匙」才能回到这间小木屋，确认已经存好了吗？', 'You will need your Login Token to return to this cottage. Did you save it safely?')}</p>
+            <button type="button" className="btn ghost small" onClick={() => setConfirmOut(false)}>{p('先留着', 'Stay')}</button>
+            <button type="button" className="btn coral small" onClick={onLogout}>{p('确认退出', 'Sign Out')}</button>
           </div>
         ) : (
           <button type="button" className="link-btn danger grow" onClick={() => setConfirmOut(true)}>
-            退出当前星主账号
+            {p('退出当前小木屋账号', 'Sign Out of Cottage')}
           </button>
         )
       }
@@ -37,36 +40,36 @@ export function AccountModal({ me, onClose, onLogout, notify }: {
       <div className="stat-row" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: 18 }}>
         <div className="stat honey">
           <b>{formatFood(me.food_grains)}</b>
-          <span>份干粮库存</span>
+          <span>{p('份干粮库存', 'Treats')}</span>
         </div>
         <div className="stat mint">
           <b>{me.reputation}</b>
-          <span>社区写手信誉</span>
+          <span>{p('写手口碑', 'Writer Rep')}</span>
         </div>
       </div>
 
-      <div className="sec-head"><h3>星海登录令牌</h3></div>
-      <p className="hint">
-        内测期间无需密码，这串令牌就是你的小星球钥匙。换设备登录时粘贴它就能回到自己的家，请妥善保管、不要分享给别人。
-      </p>
-      <div className="actions" style={{ justifyContent: 'flex-start' }}>
-        {shown ? (
-          <div className="code-wrap" style={{ width: '100%' }}>
-            <code className="block">{auth.token}</code>
-            <button
-              type="button"
-              className="btn ghost small"
-              onClick={() => { void navigator.clipboard.writeText(auth.token ?? ''); notify('已复制登录令牌'); }}
-            >
-              <Icon name="copy" size={14} /> 复制
-            </button>
-          </div>
-        ) : (
-          <button type="button" className="btn ghost" onClick={() => setShown(true)}>
-            显示登录令牌
+      <div className="sec-head"><h3>{p('登录方式', 'Sign-in method')}</h3></div>
+      {result === 'conflict' && <p className="err">{p('此身份已绑定其他小屋，无法合并。', 'This identity already belongs to another cottage.')}</p>}
+      {result === 'failed' && <p className="err">{p('授权未完成，请重试。', 'Authorization failed. Please retry.')}</p>}
+      {status.linked ? <p className="hint">{p('已绑定 LINUX DO。换设备时用同一个账号登录即可，旧钥匙已失效。', 'Linked to LINUX DO. Sign in with the same account on any device. Old keys no longer work.')}</p> : <>
+        {status.linuxdo && <>
+          <p className="hint">{p('绑定后保留宠物、物品和干粮。旧钥匙会失效，其他设备需要重新登录。', 'Keep your pet, items and treats. Linking invalidates old keys and signs out other devices.')}</p>
+          <button className="btn block" onClick={() => void auth.start(true).catch(e => notify(e.message))}>{p('绑定 LINUX DO', 'Link LINUX DO')}</button>
+        </>}
+        <p className="hint">{p('未绑定时请保管好登录钥匙。换新会立即停用旧钥匙，并退出其他设备。', 'Save your key until linked. Rotating disables the old key and signs out other devices.')}</p>
+        {key ? <div className="code-wrap">
+          <code className="block">{key}</code>
+          <button className="btn ghost small" onClick={() => void navigator.clipboard.writeText(key).then(() => notify(p('已复制', 'Copied'))).catch(() => notify(p('请手动复制', 'Please copy manually')))}>
+            <Icon name="copy" size={14} /> {p('复制，仅显示这一次', 'Copy now. Shown once.')}
           </button>
-        )}
-      </div>
+        </div> : <button className="btn ghost" disabled={busy} onClick={async () => {
+          if (!window.confirm(p('换新后原钥匙立即失效，确定继续？', 'The old key will stop working. Continue?'))) return;
+          setBusy(true);
+          try { setKey((await api.post<{token: string}>('/api/auth/legacy/rotate')).token); }
+          catch (e) { notify((e as Error).message); }
+          finally { setBusy(false); }
+        }}>{p('换新登录钥匙', 'Rotate login key')}</button>}
+      </>}
     </Modal>
   );
 }

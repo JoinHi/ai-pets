@@ -1,7 +1,8 @@
-// 像素小剧场：奶油微缩画框舞台 + 柔和气泡对白 + 播放进度胶囊条。
+// 像素小剧场：微缩画框舞台 + 气泡对白 + 播放进度条（双语适配）。
 
 import { useEffect, useMemo, useState } from 'react';
 import type { PlaybackStep } from '@pets/shared';
+import { useI18n } from '../i18n.tsx';
 import { Icon } from './Icon.tsx';
 
 const BACKGROUNDS: Record<string, string> = {
@@ -13,8 +14,11 @@ const BACKGROUNDS: Record<string, string> = {
   dusk: 'linear-gradient(#8a84c9, #f2aa9f 65%, #8f7276 65%)',
 };
 
-const EMOTE: Record<string, string> = {
+const EMOTE_ZH: Record<string, string> = {
   happy: '♪', shock: '！', angry: '怒', smug: '哼', sad: '…', love: '♥', sweat: '汗', sleep: 'zZ', question: '？',
+};
+const EMOTE_EN: Record<string, string> = {
+  happy: '♪', shock: '!', angry: '💢', smug: '😏', sad: '…', love: '♥', sweat: '💦', sleep: 'zZ', question: '?',
 };
 
 interface ActorState { x: number; visible: boolean; say: string | null; emote: string | null }
@@ -26,6 +30,7 @@ const S = 32;
 export function Playback({ steps, duration, icons, background }: {
   steps: PlaybackStep[]; duration: number; icons: Record<string, string>; background: string;
 }) {
+  const { lang, p } = useI18n();
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [run, setRun] = useState(0);
@@ -66,6 +71,7 @@ export function Playback({ steps, duration, icons, background }: {
     return { actors, swaps };
   }, [steps, t]);
 
+  const emoteMap = lang === 'en' ? EMOTE_EN : EMOTE_ZH;
   const people = Object.entries(actors).filter(([id]) => id === 'pet_a' || id === 'pet_b' || id === 'npc');
   const left = actors.pet_a?.x ?? 0.25;
   const right = (actors.pet_b ?? actors.npc)?.x ?? 0.7;
@@ -78,7 +84,7 @@ export function Playback({ steps, duration, icons, background }: {
           {people.map(([id, a]) => (
             <div key={id} className="actor" style={{ left: a.x * (W - S) * scale, top: (H - S - 18) * scale, opacity: a.visible ? 1 : 0, width: S * scale }}>
               {a.say && <div className="bubble">{a.say}</div>}
-              {!a.say && a.emote && <div className="emote">{EMOTE[a.emote]}</div>}
+              {!a.say && a.emote && <div className="emote">{emoteMap[a.emote] ?? a.emote}</div>}
               <img
                 src={icons[id]}
                 width={S * scale}
@@ -117,7 +123,7 @@ export function Playback({ steps, duration, icons, background }: {
           className="btn ghost small"
           onClick={() => { setT(0); setPlaying(true); setRun((r) => r + 1); }}
         >
-          <Icon name="replay" size={14} /> {playing ? '重播' : '再看一遍'}
+          <Icon name="replay" size={14} /> {playing ? p('重播', 'Restart') : p('再看一遍', 'Replay')}
         </button>
       </div>
     </div>

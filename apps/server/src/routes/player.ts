@@ -1,20 +1,25 @@
-// 玩家端接口：账号、宠物、房间、物品、八卦、出门、日记、通知、举报、上传、Worker 管理。
+// 玩家端接口：账号、宠物、房间、物品、八卦、出门、日记、通知、举报、上传、写手管理。
+// 全接口自动跟随浏览器语言（X-Lang / Accept-Language）返回中英文文案并记录出门语言。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  LIMITS, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SIGNUP_GRAINS, SPRITE_SIZE,
+  LIMITS, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE,
+  type Lang,
 } from '@pets/shared';
 import { requireUser, type UserRow } from '../auth.ts';
 import { hashToken, newId, newToken, utcDay } from '../db.ts';
-import { addGrains, HttpError, maybeSubsidize, spendGrains } from '../economy.ts';
+import { loginRoutes } from './login.ts';
+import { HttpError, maybeSubsidize, spendGrains } from '../economy.ts';
 import { placeRandomly, type Engine } from '../engine.ts';
 import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
 import { checkUpload, type StorageProvider } from '../storage.ts';
 import { SYSTEM_UID_WORLD } from '../seed.ts';
+import { FIELD_LABELS, pickText, reqLang } from '../serverI18n.ts';
+import { localizedLocation, localizedNpc } from '../worldData.ts';
 
 const str = (max: number) => z.string().trim().min(1).max(max);
-const url = z.string().max(300).regex(/^\/files\//).nullable().optional();
+const url = z.string().max(300).regex(/^\/files\/[a-f0-9]{2}\/[a-f0-9]{64}\.(png|jpg|webp)$/).nullable().optional();
 
 const PetBody = z.object({
   name: str(LIMITS.petName),
@@ -46,6 +51,7 @@ const OutingBody = z.object({
   item_ids: z.array(z.string()).max(3),
   secret_id: z.string().nullable().optional(),
   tip: z.string().trim().max(LIMITS.tip).nullable().optional(),
+  lang: z.enum(['zh', 'en']).optional(),
 });
 
 const Placements = z.object({
@@ -59,23 +65,57 @@ const Placements = z.object({
 });
 
 interface PetRow {
-  pet_id: string; owner_uid: string; name: string; personality: string; catchphrase: string;
-  hidden_obsession: string; pixel_icon_url: string | null; detail_image_url: string | null; status: string;
+  pet_id: string;
+  owner_uid: string;
+  name: string;
+  personality: string;
+  catchphrase: string;
+  hidden_obsession: string;
+  voice_notes_json?: string;
+  pixel_icon_url: string | null;
+  detail_image_url: string | null;
+  status: string;
+}
+
+function formatPet(pet: PetRow | undefined) {
+  if (!pet) return undefined;
+  let voice_notes: string[] = [];
+  if (pet.voice_notes_json) {
+    try {
+      const parsed = JSON.parse(pet.voice_notes_json);
+      if (Array.isArray(parsed)) voice_notes = parsed.filter((x): x is string => typeof x === 'string');
+    } catch { /* ignore */ }
+  }
+  const { voice_notes_json: _drop, ...rest } = pet;
+  return { ...rest, voice_notes };
 }
 
 export function playerRoutes(app: FastifyInstance, engine: Engine, storage: StorageProvider) {
   const db = engine.db;
   const config = engine.config;
 
-  /** 玩家写的文字：拦截个人信息和过滤词。 */
-  function checkText(fields: Record<string, string | null | undefined>) {
-    for (const [label, value] of Object.entries(fields)) {
+  /** 玩家写的文字：拦截个人信息、过滤词和注入分隔符。 */
+  function checkText(lang: Lang, fields: Record<string, string | null | undefined>) {
+    const labels = FIELD_LABELS[lang];
+    for (const [key, value] of Object.entries(fields)) {
       if (!value) continue;
-      const pii = findPii(value);
-      if (pii.length) throw new HttpError(400, `${label}里好像有${pii.join('、')}，为了保护隐私请删掉`);
-      if (engine.blocklist.find(value)) throw new HttpError(400, `${label}里有不合适的内容`);
+      const label = labels[key] ?? key;
+      const pii = findPii(value, lang);
+      if (pii.length) {
+        throw new HttpError(
+          400,
+          pickText(
+            lang,
+            `${label}里好像有${pii.join('、')}，为了保护隐私请删掉哦`,
+            `${label} seems to contain a ${pii.join(', ')}—please remove private info first`,
+          ),
+        );
+      }
+      if (engine.blocklist.find(value)) {
+        throw new HttpError(400, pickText(lang, `${label}里有不太合适的内容`, `${label} contains restricted wording`));
+      }
       if (MATERIAL_MARKERS.some((m) => value.includes(m)) || hasInvisible(value)) {
-        throw new HttpError(400, `${label}里有不允许的特殊符号`);
+        throw new HttpError(400, pickText(lang, `${label}里有不允许的特殊符号`, `${label} contains disallowed special characters`));
       }
     }
   }
@@ -90,40 +130,34 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   // ───── 账号 ─────
 
-  app.post('/api/auth/register', async (req) => {
-    const body = z.object({ nickname: str(16), invite_code: z.string().optional() }).parse(req.body);
-    if (config.inviteCode && body.invite_code !== config.inviteCode) throw new HttpError(403, '邀请码不对');
-    checkText({ 昵称: body.nickname });
-    const uid = newId('u');
-    const token = newToken();
-    const now = Date.now();
-    db.tx(() => {
-      db.run(
-        `INSERT INTO users (uid, nickname, token_hash, created_at, last_active_at) VALUES (?, ?, ?, ?, ?)`,
-        uid, body.nickname, hashToken(token), now, now,
-      );
-      addGrains(db, uid, SIGNUP_GRAINS, 'signup', null, now);
-    });
-    return { uid, token };
-  });
+  loginRoutes(app, db, config, (lang, nickname) => checkText(lang, { nickname }));
 
-  app.get('/api/me', async (req) => {
-    const user = requireUser(db, req);
+  function playerState(user: UserRow) {
     const now = Date.now();
     engine.completeReturns(now, user.uid);
     maybeSubsidize(db, user.uid, now);
     const fresh = db.get<UserRow>(`SELECT uid, nickname, food_grains, reputation, trust_tier FROM users WHERE uid = ?`, user.uid)!;
     const unread = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM notifications WHERE uid = ? AND read_at IS NULL`, user.uid)!.n;
-    return { ...fresh, pet: myPet(user.uid) ?? null, unread };
-  });
+    return { ...fresh, pet: formatPet(myPet(user.uid)) ?? null, unread };
+  }
+
+  app.get('/api/me', async req => playerState(requireUser(db, req)));
 
   // ───── 宠物 ─────
 
   app.post('/api/pets', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const body = PetBody.parse(req.body);
-    checkText({ 名字: body.name, 性格: body.personality, 口癖: body.catchphrase, 隐藏执念: body.hidden_obsession });
-    if (myPet(user.uid)) throw new HttpError(409, '内测阶段每人只能养一只宠物');
+    checkText(lang, {
+      name: body.name,
+      personality: body.personality,
+      catchphrase: body.catchphrase,
+      hidden_obsession: body.hidden_obsession,
+    });
+    if (myPet(user.uid)) {
+      throw new HttpError(409, pickText(lang, '小木屋目前只能住一只宠物哦', 'One pet per cozy cottage for now!'));
+    }
     const petId = newId('pet');
     db.tx(() => {
       db.run(
@@ -134,37 +168,42 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       );
       placeRandomly(db, user.uid, 'pet', petId);
     });
-    return myPet(user.uid);
+    return formatPet(myPet(user.uid));
   });
 
   app.patch('/api/pets/me', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const pet = myPet(user.uid);
-    if (!pet) throw new HttpError(404, '还没有宠物');
-    if (pet.status !== 'home') throw new HttpError(409, '宠物出门了，回家后再改');
+    if (!pet) throw new HttpError(404, pickText(lang, '还没有领养宠物', 'No pet found yet'));
+    if (pet.status !== 'home') {
+      throw new HttpError(409, pickText(lang, '小家伙出门串门了，等它回来再改吧', 'Your pet is out wandering—edit once they get back!'));
+    }
     const body = PetBody.partial().parse(req.body);
-    checkText({ 名字: body.name, 性格: body.personality, 口癖: body.catchphrase, 隐藏执念: body.hidden_obsession });
+    checkText(lang, {
+      name: body.name,
+      personality: body.personality,
+      catchphrase: body.catchphrase,
+      hidden_obsession: body.hidden_obsession,
+    });
     const merged = { ...pet, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
     db.run(
       `UPDATE pets SET name = ?, personality = ?, catchphrase = ?, hidden_obsession = ?, pixel_icon_url = ?, detail_image_url = ? WHERE pet_id = ?`,
       merged.name, merged.personality, merged.catchphrase, merged.hidden_obsession,
       merged.pixel_icon_url ?? null, merged.detail_image_url ?? null, pet.pet_id,
     );
-    return myPet(user.uid);
+    return formatPet(myPet(user.uid));
   });
 
   // ───── 房间 ─────
 
-  app.get('/api/room', async (req) => {
-    const user = requireUser(db, req);
-    engine.completeReturns(Date.now(), user.uid);
+  function roomState(user: UserRow, pet: ReturnType<typeof formatPet> | null) {
     const items = db.all(
       `SELECT i.*, p.pos_x, p.pos_y, p.z_index FROM items i
        LEFT JOIN room_placements p ON p.ref_kind = 'item' AND p.ref_id = i.item_id
        WHERE i.owner_uid = ? AND i.status IN ('room', 'backpack') ORDER BY i.created_at`,
       user.uid,
     );
-    const pet = myPet(user.uid);
     const petPlacement = pet
       ? db.get(`SELECT pos_x, pos_y, z_index FROM room_placements WHERE ref_kind = 'pet' AND ref_id = ?`, pet.pet_id)
       : null;
@@ -173,8 +212,8 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
        WHERE owner_uid = ? ORDER BY created_at DESC`,
       user.uid,
     );
-    const outing = db.get<{ outing_id: string; encounter_id: string | null; status: string; mode: string; started_at: number; return_at: number | null }>(
-      `SELECT outing_id, encounter_id, status, mode, started_at, return_at FROM outings
+    const outing = db.get<{ outing_id: string; encounter_id: string | null; status: string; mode: string; lang: Lang; started_at: number; return_at: number | null }>(
+      `SELECT outing_id, encounter_id, status, mode, lang, started_at, return_at FROM outings
        WHERE owner_uid = ? AND status != 'returned' ORDER BY started_at DESC LIMIT 1`,
       user.uid,
     );
@@ -187,9 +226,21 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       progress = { ...progress, encounter_status: enc?.status };
     }
     return { pet: pet ? { ...pet, placement: petPlacement } : null, items, secrets, outing: outing ? { ...outing, progress } : null };
+  }
+
+  app.get('/api/room', async req => {
+    const user = requireUser(db, req);
+    engine.completeReturns(Date.now(), user.uid);
+    return roomState(user, formatPet(myPet(user.uid)));
+  });
+  app.get('/api/home', async req => {
+    const user = requireUser(db, req);
+    const me = playerState(user);
+    return { me, room: roomState(user, me.pet) };
   });
 
   app.put('/api/room/placements', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const { placements } = Placements.parse(req.body);
     db.tx(() => {
@@ -197,7 +248,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         const owned = p.ref_kind === 'pet'
           ? db.get(`SELECT 1 FROM pets WHERE pet_id = ? AND owner_uid = ?`, p.ref_id, user.uid)
           : db.get(`SELECT 1 FROM items WHERE item_id = ? AND owner_uid = ?`, p.ref_id, user.uid);
-        if (!owned) throw new HttpError(403, '只能摆放自己的东西');
+        if (!owned) throw new HttpError(403, pickText(lang, '只能摆放自己小屋里的东西', 'You can only move your own items'));
         db.run(
           `INSERT OR REPLACE INTO room_placements (ref_kind, ref_id, uid, pos_x, pos_y, z_index) VALUES (?, ?, ?, ?, ?, ?)`,
           p.ref_kind, p.ref_id, user.uid, snap(p.pos_x, ROOM_WIDTH), snap(p.pos_y, ROOM_HEIGHT), p.z_index,
@@ -210,9 +261,10 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   // ───── 物品 ─────
 
   app.post('/api/items', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const body = ItemBody.parse(req.body);
-    checkText({ 名称: body.name, 简介: body.description, 心愿: body.wish_text });
+    checkText(lang, { item_name: body.name, description: body.description, wish: body.wish_text });
     const itemId = newId('item');
     db.tx(() => {
       db.run(
@@ -227,15 +279,15 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   });
 
   app.patch<{ Params: { id: string } }>('/api/items/:id', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const body = ItemPatch.parse(req.body);
     const item = db.get<Record<string, unknown>>(`SELECT * FROM items WHERE item_id = ? AND owner_uid = ?`, req.params.id, user.uid);
-    if (!item) throw new HttpError(404, '没有这件物品');
-    // 名称和简介只有造物者能改（流浪到别人家的东西不能被改头换面）
+    if (!item) throw new HttpError(404, pickText(lang, '找不到这件小东西', 'Item not found'));
     if ((body.name || body.description || body.wish_text !== undefined) && item.creator_uid !== user.uid) {
-      throw new HttpError(403, '只有造物者能修改名称、简介和心愿');
+      throw new HttpError(403, pickText(lang, '只有最初的造物者才能修改名字、故事和心愿', 'Only the original creator can edit its name, story, or wish'));
     }
-    checkText({ 名称: body.name, 简介: body.description, 心愿: body.wish_text });
+    checkText(lang, { item_name: body.name, description: body.description, wish: body.wish_text });
     const m = { ...item, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
     db.run(
       `UPDATE items SET name = ?, description = ?, wish_text = ?, is_treasured = ?, is_roamable = ? WHERE item_id = ?`,
@@ -245,45 +297,57 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     return db.get(`SELECT * FROM items WHERE item_id = ?`, req.params.id);
   });
 
-  /** 放生：物品进入漂流瓶池，可能被别人家独行探险的宠物捡到。 */
+  /** 放生：物品进入漂流池，可能被别人家独行探险的宠物捡到。 */
   app.post<{ Params: { id: string } }>('/api/items/:id/release', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const item = db.get<{ status: string; is_treasured: number }>(
       `SELECT status, is_treasured FROM items WHERE item_id = ? AND owner_uid = ?`, req.params.id, user.uid,
     );
-    if (!item) throw new HttpError(404, '没有这件物品');
-    if (item.status !== 'room') throw new HttpError(409, '它正跟着宠物在外面');
-    if (item.is_treasured) throw new HttpError(409, '珍藏的物品不能放生');
+    if (!item) throw new HttpError(404, pickText(lang, '找不到这件小东西', 'Item not found'));
+    if (item.status !== 'room') throw new HttpError(409, pickText(lang, '它正跟着小家伙在外面呢', 'Your pet is carrying this right now'));
+    if (item.is_treasured) throw new HttpError(409, pickText(lang, '珍藏宝贝不能放生漂流哦', 'Treasured keepsakes cannot be set adrift'));
     const now = Date.now();
     db.tx(() => {
       db.run(`UPDATE items SET status = 'drift_pool', owner_uid = ? WHERE item_id = ?`, SYSTEM_UID_WORLD, req.params.id);
       db.run(`DELETE FROM room_placements WHERE ref_kind = 'item' AND ref_id = ?`, req.params.id);
       db.run(
         `INSERT INTO item_transfers (transfer_id, item_id, from_uid, to_uid, new_lore, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-        newId('tr'), req.params.id, user.uid, SYSTEM_UID_WORLD, '被主人放生，漂流到了街上', now,
+        newId('tr'), req.params.id, user.uid, SYSTEM_UID_WORLD,
+        pickText(lang, '装进漂流瓶，顺着风溜达上了街', 'Sent drifting onto the street in a little bottle'),
+        now,
       );
     });
     return { ok: true };
   });
 
-  /** 物品档案：流浪史、目击记录、造物者。Phase 1 会开放成可分享的公开追踪页。 */
   app.get<{ Params: { id: string } }>('/api/items/:id', async (req) => {
+    const lang = reqLang(req);
     requireUser(db, req);
     const item = db.get<Record<string, unknown>>(
       `SELECT i.*, c.nickname AS creator_nickname, o.nickname AS owner_nickname FROM items i
        JOIN users c ON c.uid = i.creator_uid JOIN users o ON o.uid = i.owner_uid WHERE i.item_id = ?`,
       req.params.id,
     );
-    if (!item) throw new HttpError(404, '没有这件物品');
-    const transfers = db.all(
+    if (!item) throw new HttpError(404, pickText(lang, '找不到这件小东西', 'Item not found'));
+    const transfers = db.all<{
+      created_at: number; new_lore: string | null; item_voice: string | null; encounter_id: string | null;
+      from_nickname: string | null; to_nickname: string | null; from_pet: string | null; to_pet: string | null;
+      location_id: string | null; location_name: string | null;
+    }>(
       `SELECT t.created_at, t.new_lore, t.item_voice, t.encounter_id, fu.nickname AS from_nickname, tu.nickname AS to_nickname,
-       fp.name AS from_pet, tp.name AS to_pet, l.name AS location_name
+       fp.name AS from_pet, tp.name AS to_pet, t.location_id, l.name AS location_name
        FROM item_transfers t LEFT JOIN users fu ON fu.uid = t.from_uid LEFT JOIN users tu ON tu.uid = t.to_uid
        LEFT JOIN pets fp ON fp.pet_id = t.from_pet_id LEFT JOIN pets tp ON tp.pet_id = t.to_pet_id
        LEFT JOIN locations l ON l.location_id = t.location_id
        WHERE t.item_id = ? ORDER BY t.created_at`,
       req.params.id,
-    );
+    ).map((t) => ({
+      ...t,
+      location_name: t.location_id
+        ? localizedLocation(t.location_id, lang, { name: t.location_name ?? '', description: '' }).name
+        : t.location_name,
+    }));
     const sightings = db.all(
       `SELECT s.note, s.created_at, p.name AS pet_name FROM item_sightings s JOIN pets p ON p.pet_id = s.by_pet_id
        WHERE s.item_id = ? ORDER BY s.created_at`,
@@ -295,9 +359,10 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   // ───── 八卦留言板 ─────
 
   app.post('/api/secrets', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const { text } = z.object({ text: str(LIMITS.secret) }).parse(req.body);
-    checkText({ 八卦: text });
+    checkText(lang, { secret: text });
     const id = newId('sec');
     db.run(
       `INSERT INTO secrets (secret_id, origin_uid, owner_uid, origin_text, current_text, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -307,44 +372,51 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   });
 
   app.delete<{ Params: { id: string } }>('/api/secrets/:id', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const r = db.run(`DELETE FROM secrets WHERE secret_id = ? AND owner_uid = ? AND status = 'home'`, req.params.id, user.uid);
-    if (!r.changes) throw new HttpError(404, '删不掉：不存在，或者正被宠物带在身上');
+    if (!r.changes) {
+      throw new HttpError(404, pickText(lang, '这张便利贴撕不掉：要么不见了，要么正揣在小家伙兜里', 'Cannot remove note—it is missing or currently packed in your pet\'s pouch'));
+    }
     return { ok: true };
   });
 
   // ───── 出门 ─────
 
   app.post('/api/outings', async (req) => {
+    const headerLang = reqLang(req);
     const user = requireUser(db, req);
     const body = OutingBody.parse(req.body);
-    checkText({ 锦囊: body.tip });
+    const lang: Lang = body.lang ?? headerLang;
+    checkText(lang, { tip: body.tip });
     const pet = myPet(user.uid);
-    if (!pet) throw new HttpError(400, '先捏一只宠物吧');
+    if (!pet) throw new HttpError(400, pickText(lang, '先迎接一只小伙伴吧', 'Adopt a pet first!'));
     const itemIds = [...new Set(body.item_ids)];
-    if (body.mode === 'pair' && (itemIds.length < 2 || itemIds.length > 3)) throw new HttpError(400, '结伴出门要带 2 到 3 件礼物');
+    if (body.mode === 'pair' && (itemIds.length < 2 || itemIds.length > 3)) {
+      throw new HttpError(400, pickText(lang, '结伴串门要带 2 到 3 件伴手礼哦', 'Pack 2 to 3 gifts for a pair hangout!'));
+    }
     const now = Date.now();
     const outingId = newId('out');
     db.tx(() => {
       if (pet.status !== 'home' || db.get(`SELECT 1 FROM outings WHERE owner_uid = ? AND status != 'returned'`, user.uid)) {
-        throw new HttpError(409, '宠物已经在外面了');
+        throw new HttpError(409, pickText(lang, '小家伙已经在外面溜达啦', 'Your pet is already out wandering!'));
       }
       for (const id of itemIds) {
         const it = db.get<{ status: string; is_treasured: number }>(
           `SELECT status, is_treasured FROM items WHERE item_id = ? AND owner_uid = ?`, id, user.uid,
         );
-        if (!it || it.status !== 'room') throw new HttpError(400, '只能带房间里自己的物品');
-        if (it.is_treasured) throw new HttpError(400, '珍藏的物品不能带出门');
+        if (!it || it.status !== 'room') throw new HttpError(400, pickText(lang, '只能带小屋里属于自己的礼物', 'You can only pack your own room items'));
+        if (it.is_treasured) throw new HttpError(400, pickText(lang, '珍藏宝贝留在家里，不能带出门交换', 'Treasured items stay safe at home'));
       }
       if (body.secret_id) {
         const s = db.get<{ status: string }>(`SELECT status FROM secrets WHERE secret_id = ? AND owner_uid = ?`, body.secret_id, user.uid);
-        if (!s || s.status !== 'home') throw new HttpError(400, '这条八卦不能带');
+        if (!s || s.status !== 'home') throw new HttpError(400, pickText(lang, '这条八卦现在带不了', 'That gossip note cannot be packed right now'));
       }
-      spendGrains(db, user.uid, OUTING_COST_GRAINS[body.mode], 'outing', outingId, now);
+      spendGrains(db, user.uid, OUTING_COST_GRAINS[body.mode], 'outing', outingId, now, lang);
       db.run(
-        `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, tip_text, secret_id, food_spent, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        outingId, pet.pet_id, user.uid, body.mode, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS[body.mode], now,
+        `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        outingId, pet.pet_id, user.uid, body.mode, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS[body.mode], now,
       );
       for (const id of itemIds) {
         db.run(`INSERT INTO outing_items (outing_id, item_id) VALUES (?, ?)`, outingId, id);
@@ -354,7 +426,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       db.run(`UPDATE pets SET status = 'wandering' WHERE pet_id = ?`, pet.pet_id);
     });
     engine.notifyWork();
-    return { outing_id: outingId };
+    return { outing_id: outingId, lang };
   });
 
   // ───── 奇遇 / 日记 ─────
@@ -379,6 +451,8 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         encounter_id: r.encounter_id,
         title: res.title,
         kind: res.kind,
+        lang: res.lang ?? 'zh',
+        bilingual_mode: Boolean(res.bilingual_mode),
         location: res.location.name,
         hook: side ? res.diaries[side]?.hook : res.diaries.pet_a?.hook,
         finished_at: r.finished_at,
@@ -391,11 +465,14 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   });
 
   app.get<{ Params: { id: string } }>('/api/encounters/:id', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const enc = db.get<{ encounter_id: string; status: string; result_json: string | null; pet_a_id: string; pet_b_id: string | null; rating_a: string | null; rating_b: string | null; context_json: string }>(
       `SELECT * FROM encounters WHERE encounter_id = ?`, req.params.id,
     );
-    if (!enc || enc.status !== 'done' || !enc.result_json) throw new HttpError(404, '这场奇遇还没写完');
+    if (!enc || enc.status !== 'done' || !enc.result_json) {
+      throw new HttpError(404, pickText(lang, '这篇奇遇还在路上呢', 'This adventure is still being written'));
+    }
     const outing = db.get<{ side: string; status: string }>(
       `SELECT side, status FROM outings WHERE encounter_id = ? AND owner_uid = ?`, enc.encounter_id, user.uid,
     );
@@ -406,15 +483,13 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     let role: 'owner' | 'preview';
     if (outing && outing.status === 'returned') role = 'owner';
     else if (worked) role = 'preview';
-    else if (outing) throw new HttpError(403, '宠物还在回家的路上，再等等');
-    else throw new HttpError(403, '这不是你的奇遇');
+    else if (outing) throw new HttpError(403, pickText(lang, '小家伙正往回赶，再等等就能拆信啦', 'Your pet is on the way home—check back soon!'));
+    else throw new HttpError(403, pickText(lang, '这不是你家的奇遇手账哦', 'This adventure belongs to another cottage'));
 
     const result = JSON.parse(enc.result_json);
-    // 只有自家主人能看到自家宠物的悄悄话
     for (const side of ['pet_a', 'pet_b']) {
       if (result.diaries[side] && !(role === 'owner' && outing?.side === side)) delete result.diaries[side].owner_only_os;
     }
-    // 播放和展示用的像素图标（取当前的图）
     const icons: Record<string, string | null> = {};
     const petA = db.get<{ pixel_icon_url: string | null }>(`SELECT pixel_icon_url FROM pets WHERE pet_id = ?`, enc.pet_a_id);
     icons.pet_a = petA?.pixel_icon_url ?? null;
@@ -432,17 +507,17 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   });
 
   app.post<{ Params: { id: string } }>('/api/encounters/:id/rate', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const { value } = z.object({ value: z.enum(['great', 'meh']) }).parse(req.body);
     const outing = db.get<{ side: string }>(
       `SELECT side FROM outings WHERE encounter_id = ? AND owner_uid = ? AND status = 'returned'`, req.params.id, user.uid,
     );
-    if (!outing) throw new HttpError(403, '只有宠物主人能评价');
+    if (!outing) throw new HttpError(403, pickText(lang, '只有宠物主人才能评价这篇日记', 'Only the pet\'s human can rate this story'));
     const col = outing.side === 'pet_a' ? 'rating_a' : 'rating_b';
     db.tx(() => {
       const r = db.run(`UPDATE encounters SET ${col} = ? WHERE encounter_id = ? AND ${col} IS NULL`, value, req.params.id);
-      if (!r.changes) throw new HttpError(409, '已经评价过了');
-      // 评价影响参与写作的节点主人的信誉
+      if (!r.changes) throw new HttpError(409, pickText(lang, '已经评价过啦', 'You already rated this story'));
       db.run(
         `UPDATE users SET reputation = reputation + ? WHERE is_system = 0 AND uid IN (
            SELECT DISTINCT w.owner_uid FROM jobs j JOIN workers w ON w.worker_id = j.done_by_worker WHERE j.encounter_id = ?)`,
@@ -484,36 +559,62 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     return { ok: true };
   });
 
-  // ───── 上传（浏览器已经做好像素化和压缩，这里只做硬校验）─────
+  // ───── 上传 ─────
 
   app.post<{ Querystring: { kind?: string } }>('/api/uploads', async (req) => {
-    requireUser(db, req);
+    const lang = reqLang(req);
+    const user = requireUser(db, req);
+    app.limit(req, 'upload:' + user.uid, 30, 60_000);
     const kind = req.query.kind === 'pixel' ? 'pixel' : 'detail';
     const buf = req.body;
-    if (!Buffer.isBuffer(buf)) throw new HttpError(400, '请直接上传图片二进制');
-    const ext = checkUpload(buf, kind);
-    return { url: await storage.put(buf, ext) };
+    if (!Buffer.isBuffer(buf)) throw new HttpError(400, pickText(lang, '请直接上传图片二进制', 'Please upload raw image binary'));
+    const ext = checkUpload(buf, kind, lang);
+    const day = utcDay(Date.now());
+    db.tx(() => {
+      db.run(`INSERT INTO upload_usage VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET
+        bytes=CASE WHEN day=excluded.day THEN bytes+excluded.bytes ELSE excluded.bytes END, day=excluded.day`,
+        user.uid, day, buf.length);
+      if (db.get('SELECT 1 FROM upload_usage WHERE uid=? AND bytes>?', user.uid, 20 * 1024 * 1024)) {
+        throw new HttpError(429, pickText(lang, '已达每日 20 MB 上传上限', 'Daily upload limit of 20 MB reached'));
+      }
+    });
+    try {
+      return { url: await storage.put(buf, ext) };
+    } catch (err) {
+      db.run('UPDATE upload_usage SET bytes=bytes-? WHERE uid=? AND day=?', buf.length, user.uid, day);
+      throw err;
+    }
   });
 
   // ───── 世界与 Worker ─────
 
-  app.get('/api/world', async () => ({
-    npcs: db.all(`SELECT npc_id, name FROM npcs`),
-    locations: db.all(`SELECT location_id, name, background FROM locations`),
-  }));
+  app.get('/api/world', async (req) => {
+    const lang = reqLang(req);
+    const npcs = db.all<{ npc_id: string; name: string }>(`SELECT npc_id, name FROM npcs`)
+      .map((n) => ({ npc_id: n.npc_id, name: localizedNpc(n.npc_id, lang, { name: n.name, persona: '' }).name }));
+    const locations = db.all<{ location_id: string; name: string; background: string }>(`SELECT location_id, name, background FROM locations`)
+      .map((l) => {
+        const loc = localizedLocation(l.location_id, lang, { name: l.name, description: '', background: l.background });
+        return { location_id: l.location_id, name: loc.name, background: loc.background };
+      });
+    return { npcs, locations };
+  });
 
   app.post('/api/workers', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
-    const { name, kind } = z.object({ name: str(30), kind: z.enum(['cli', 'mcp']).default('cli') }).parse(req.body);
-    const count = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM workers WHERE owner_uid = ? AND kind IN ('cli', 'mcp')`, user.uid)!.n;
-    if (count >= 3) throw new HttpError(409, '每人最多 3 个接单令牌');
+    app.limit(req, 'keys:' + user.uid, 10, 60_000);
+    const { name, kind } = z.object({ name: str(30), kind: z.literal('mcp').default('mcp') }).parse(req.body);
+    const count = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM workers WHERE owner_uid = ? AND kind = 'mcp'`, user.uid)!.n;
+    if (count >= 3) throw new HttpError(409, pickText(lang, '每人最多保留 3 把写手钥匙哦', 'You can have at most 3 helper keys'));
     const workerId = newId('w');
     const token = newToken();
+    const tokenHash = hashToken(token);
     db.run(
       `INSERT INTO workers (worker_id, owner_uid, kind, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-      workerId, user.uid, kind, name, hashToken(token), Date.now(),
+      workerId, user.uid, kind, name, tokenHash, Date.now(),
     );
-    return { worker_id: workerId, token };
+    return { worker_id: workerId, token, key_version: tokenHash.slice(0, 16) };
   });
 
   app.get('/api/workers', async (req) => {
@@ -521,15 +622,15 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const now = Date.now();
     const dayStart = Date.parse(`${utcDay(now)}T00:00:00Z`);
     const workers = db.all<{
-      worker_id: string; name: string; kind: string; model_name: string | null;
+      worker_id: string; name: string; kind: string; key_version: string; model_name: string | null;
       jobs_done: number; jobs_rejected: number; abandons: number; last_seen_at: number | null; created_at: number;
       active_stage: string | null; active_part: string | null;
     }>(
-      `SELECT w.worker_id, w.name, w.kind, w.model_name, w.jobs_done, w.jobs_rejected, w.abandons, w.last_seen_at, w.created_at,
+      `SELECT w.worker_id, w.name, w.kind, substr(w.token_hash, 1, 16) AS key_version, w.model_name, w.jobs_done, w.jobs_rejected, w.abandons, w.last_seen_at, w.created_at,
               j.stage AS active_stage, j.part AS active_part
        FROM workers w
        LEFT JOIN jobs j ON j.locked_by_worker = w.worker_id AND j.status = 'locked'
-       WHERE w.owner_uid = ? AND w.kind != 'revoked'
+       WHERE w.owner_uid = ? AND w.kind = 'mcp'
        ORDER BY w.created_at`,
       user.uid,
     );
@@ -582,29 +683,30 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   });
 
   app.delete<{ Params: { id: string } }>('/api/workers/:id', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     if (db.get(`SELECT 1 FROM jobs WHERE locked_by_worker = ? AND status = 'locked'`, req.params.id)) {
-      throw new HttpError(409, '这个 Worker 手上还有任务');
+      throw new HttpError(409, pickText(lang, '这个帮手手上还有没交的稿子呢', 'This helper still has a story in progress'));
     }
-    // 软删除：作废令牌但保留记录，历史工序的作者归属和奖励结算还要用到它。
     const r = db.run(
-      `UPDATE workers SET kind = 'revoked', token_hash = ? WHERE worker_id = ? AND owner_uid = ? AND kind IN ('cli', 'mcp')`,
+      `UPDATE workers SET kind = 'revoked', token_hash = ? WHERE worker_id = ? AND owner_uid = ? AND kind = 'mcp'`,
       hashToken(newToken()), req.params.id, user.uid,
     );
-    if (!r.changes) throw new HttpError(404, '没有这个 Worker');
+    if (!r.changes) throw new HttpError(404, pickText(lang, '找不到这把钥匙', 'Helper key not found'));
     return { ok: true };
   });
 
-  // 换新令牌：旧地址立即失效。令牌只在生成时显示一次，忘了就靠这个重新拿。
   app.post<{ Params: { id: string } }>('/api/workers/:id/rotate', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
+    app.limit(req, 'keys:' + user.uid, 10, 60_000);
     const token = newToken();
+    const tokenHash = hashToken(token);
     const r = db.run(
-      `UPDATE workers SET token_hash = ? WHERE worker_id = ? AND owner_uid = ? AND kind IN ('cli', 'mcp')`,
-      hashToken(token), req.params.id, user.uid,
+      `UPDATE workers SET token_hash = ? WHERE worker_id = ? AND owner_uid = ? AND kind = 'mcp'`,
+      tokenHash, req.params.id, user.uid,
     );
-    if (!r.changes) throw new HttpError(404, '没有这个 Worker');
-    const w = db.get<{ kind: string }>(`SELECT kind FROM workers WHERE worker_id = ?`, req.params.id)!;
-    return { worker_id: req.params.id, token, kind: w.kind };
+    if (!r.changes) throw new HttpError(404, pickText(lang, '找不到这把钥匙', 'Helper key not found'));
+    return { worker_id: req.params.id, token, kind: 'mcp', key_version: tokenHash.slice(0, 16) };
   });
 }
