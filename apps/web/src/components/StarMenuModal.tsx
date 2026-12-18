@@ -14,6 +14,7 @@ export type ModalRoute =
   | 'items'
   | 'board'
   | 'contribute'
+  | 'food'
   | 'pet'
   | 'notes'
   | 'account';
@@ -85,11 +86,9 @@ export function StarMenuModal({
     {
       route: 'contribute',
       name: p('故事小铺', 'Story Workshop'),
-      sub: p('帮写赚干粮', 'Write for treats'),
+      sub: p('用 AI 工具帮写', 'Write with AI tools'),
       icon: 'bolt',
       tone: 'lavender',
-      badge: `${formatFood(me.food_grains)}${p('份', '')}`,
-      badgeTone: 'soft',
     },
     {
       route: 'pet',

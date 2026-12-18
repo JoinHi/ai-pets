@@ -90,6 +90,10 @@ export interface Me {
   reputation: number;
   pet: Pet | null;
   unread: number;
+  /** 这次请求刚发了今天的口粮。 */
+  ration_arrived: boolean;
+  /** 存粮不够出门，而街坊粮仓现在能领。 */
+  pantry_ready: boolean;
 }
 
 export interface Item {
@@ -169,7 +173,7 @@ export interface EncounterBrief {
 
 export interface Notification {
   notif_id: number;
-  kind: 'pet_returned' | 'item_moved' | 'preview_ready' | 'pet_lost';
+  kind: 'pet_returned' | 'item_moved' | 'preview_ready' | 'draft_paid' | 'pet_lost';
   payload: Record<string, any>;
   read: boolean;
   created_at: number;

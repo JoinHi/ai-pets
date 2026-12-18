@@ -10,7 +10,7 @@ import {
 import { requireUser, type UserRow } from '../auth.ts';
 import { hashToken, newId, newToken, utcDay } from '../db.ts';
 import { loginRoutes } from './login.ts';
-import { HttpError, maybeSubsidize, spendGrains } from '../economy.ts';
+import { claimPantry, creditSocial, HttpError, maybeSubsidize, nextDayAt, pantryState, spendGrains } from '../economy.ts';
 import { placeRandomly, type Engine } from '../engine.ts';
 import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
 import { checkUpload, type StorageProvider } from '../storage.ts';
@@ -135,13 +135,36 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   function playerState(user: UserRow) {
     const now = Date.now();
     engine.completeReturns(now, user.uid);
-    maybeSubsidize(db, user.uid, now);
+    const rationArrived = maybeSubsidize(db, user.uid, now);
     const fresh = db.get<UserRow>(`SELECT uid, nickname, food_grains, reputation, trust_tier FROM users WHERE uid = ?`, user.uid)!;
     const unread = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM notifications WHERE uid = ? AND read_at IS NULL`, user.uid)!.n;
-    return { ...fresh, pet: formatPet(myPet(user.uid)) ?? null, unread };
+    return { ...fresh, pet: formatPet(myPet(user.uid)) ?? null, unread, ration_arrived: rationArrived, pantry_ready: pantryState(db, user.uid, now).can_claim };
   }
 
   app.get('/api/me', async req => playerState(requireUser(db, req)));
+
+  // ───── 干粮 ─────
+
+  app.get('/api/food', async (req) => {
+    const user = requireUser(db, req);
+    const now = Date.now();
+    maybeSubsidize(db, user.uid, now);
+    const ration = db.get<{ last_subsidy_day: string | null }>(`SELECT last_subsidy_day FROM users WHERE uid = ?`, user.uid)!;
+    const ledger = db.all(
+      `SELECT id, delta, reason, created_at FROM food_ledger WHERE uid = ? ORDER BY id DESC LIMIT 20`, user.uid,
+    );
+    return {
+      ration_claimed: ration.last_subsidy_day === utcDay(now),
+      next_day_at: nextDayAt(now),
+      pantry: pantryState(db, user.uid, now),
+      ledger,
+    };
+  });
+
+  app.post('/api/pantry/claim', async (req) => {
+    const user = requireUser(db, req);
+    return claimPantry(db, user.uid, Date.now(), reqLang(req));
+  });
 
   // ───── 宠物 ─────
 
@@ -429,6 +452,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     return { outing_id: outingId, lang };
   });
 
+  app.post('/api/outings/recall', async (req) => {
+    const user = requireUser(db, req);
+    return engine.recall(user.uid, Date.now(), reqLang(req));
+  });
+
   // ───── 奇遇 / 日记 ─────
 
   app.get('/api/encounters', async (req) => {
@@ -515,7 +543,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     );
     if (!outing) throw new HttpError(403, pickText(lang, '只有宠物主人才能评价这篇日记', 'Only the pet\'s human can rate this story'));
     const col = outing.side === 'pet_a' ? 'rating_a' : 'rating_b';
-    db.tx(() => {
+    const grains = db.tx(() => {
       const r = db.run(`UPDATE encounters SET ${col} = ? WHERE encounter_id = ? AND ${col} IS NULL`, value, req.params.id);
       if (!r.changes) throw new HttpError(409, pickText(lang, '已经评价过啦', 'You already rated this story'));
       db.run(
@@ -523,8 +551,10 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
            SELECT DISTINCT w.owner_uid FROM jobs j JOIN workers w ON w.worker_id = j.done_by_worker WHERE j.encounter_id = ?)`,
         value === 'great' ? 1 : -1, req.params.id,
       );
+      // 好评差评给一样多，不引导打分
+      return creditSocial(db, user.uid, 'rate', req.params.id, Date.now());
     });
-    return { ok: true };
+    return { ok: true, grains };
   });
 
   // ───── 通知 ─────
@@ -637,6 +667,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const earned = db.get<{ s: number | null }>(
       `SELECT SUM(delta) AS s FROM food_ledger WHERE uid = ? AND reason = 'job_reward'`, user.uid,
     )?.s ?? 0;
+    const shared = db.get<{ s: number }>(`SELECT COALESCE(SUM(amount), 0) AS s FROM pantry WHERE donor_uid = ?`, user.uid)!.s;
     const totalDone = db.get<{ s: number | null }>(
       `SELECT SUM(jobs_done) AS s FROM workers WHERE owner_uid = ?`, user.uid,
     )?.s ?? 0;
@@ -673,6 +704,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     return {
       workers,
       earned_grains: earned,
+      shared_grains: shared,
       total_done: totalDone,
       today_done: todayDone,
       active_job: activeJob,

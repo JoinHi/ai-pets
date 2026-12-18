@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LIMITS, OUTING_COST_GRAINS, formatFood } from '@pets/shared';
+import { LIMITS, OUTING_COST_GRAINS, RECALL_REFUND_SEC, formatFood } from '@pets/shared';
 import { api, type Me, type Room } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
@@ -31,6 +31,7 @@ export function OutingPanel({
   const [tip, setTip] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmRecall, setConfirmRecall] = useState(false);
   const pet = room.pet!;
   const out = room.outing;
 
@@ -38,7 +39,26 @@ export function OutingPanel({
     ? ['Story Pitch', 'Scenes', 'Gossip', 'Voice Polish', 'Diaries', 'Mini-Show', 'Review', 'Memories']
     : ['双大纲竞选', '写分幕', '传八卦', '去AI润色', '写日记', '排小剧场', '审稿', '长进记忆'];
 
+  async function recall() {
+    setBusy(true);
+    setError(null);
+    try {
+      const { refunded } = await api.post<{ refunded: number }>('/api/outings/recall');
+      notify(refunded > 0
+        ? p(`${pet.name}回家啦，退回 ${formatFood(refunded)} 份干粮`, `${pet.name} is home. ${formatFood(refunded)} Treat refunded`)
+        : p(`${pet.name}回家啦`, `${pet.name} is home`));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setConfirmRecall(false);
+      setBusy(false);
+      onChanged();
+    }
+  }
+
   if (out) {
+    const refundAt = out.started_at + RECALL_REFUND_SEC * 1000;
+    const refundable = Date.now() >= refundAt;
     const prog = out.progress;
     const pct = prog && prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
     const writing = out.status === 'in_encounter' && prog?.encounter_status !== 'done';
@@ -117,10 +137,36 @@ export function OutingPanel({
           {p('回家后信箱会自动亮起新来信，在「奇遇手账」里就能看像素小剧场、嘴硬日记和悄悄话。', 'Once they are back, a fresh letter pops into your Mailbox—unlocking the pixel mini-show, diary, and private whisper!')}
         </div>
 
+        {out.status === 'waiting' && (
+          <div className="recall-row">
+            <p className="hint">
+              {refundable
+                ? p('还没有写手动笔。现在叫它回家，干粮全额退回。', 'No writer has started yet. Call your pet home now for a full refund.')
+                : p(`想叫它回家？${fmtTime(refundAt)} 之后召回才退干粮。`, `Want your pet back? Treats are refunded only after ${fmtTime(refundAt)}.`)}
+            </p>
+            {confirmRecall ? (
+              <span className="recall-actions">
+                <button type="button" className="btn ghost small" disabled={busy} onClick={() => setConfirmRecall(false)}>{p('再等等', 'Keep waiting')}</button>
+                <button type="button" className="btn coral small" disabled={busy} onClick={() => void recall()}>{p('不退干粮，召回', 'Recall, no refund')}</button>
+              </span>
+            ) : (
+              <button type="button" className="btn ghost small" disabled={busy} onClick={() => { if (refundable) void recall(); else setConfirmRecall(true); }}>
+                {p('召回', 'Call home')}
+              </button>
+            )}
+          </div>
+        )}
+        {writing && (
+          <p className="hint" style={{ marginTop: 12 }}>
+            {p('故事动笔后就不能召回了。要是太久没人接着写，它会自己回家，干粮全额退回。', 'Once writing starts, your pet cannot be recalled. If the story stalls for too long, your pet comes home with a full refund.')}
+          </p>
+        )}
+        {error && <p className="err">{error}</p>}
+
         <div className="earn-tip">
-          <p>{p('等它回家的时候，可以让你的 AI 助手去故事小铺帮别家写奇遇，顺手赚下次出门的干粮！', 'While waiting, let your AI helper write stories for neighbors in the Story Workshop to earn Treats!')}</p>
+          <p>{p('等它回家的时候，看看怎么攒下次出门的干粮。', 'While you wait, see how to get Treats for the next outing.')}</p>
           <button type="button" className="btn small" onClick={onEarn}>
-            <Icon name="bolt" size={15} /> {p('去故事小铺', 'Story Workshop')}
+            <Icon name="grain" size={15} /> {p('看看怎么攒', 'Ways to earn')}
           </button>
         </div>
       </>
@@ -154,7 +200,9 @@ export function OutingPanel({
   }
 
   const blocker = poor
-    ? p('干粮不够啦，去故事小铺帮写几段就能赚回来！', 'Not enough Treats—head to the Story Workshop to earn some!')
+    ? me.pantry_ready
+      ? p('干粮不够啦，街坊粮仓里有写手留的口粮，可以去领一份。', 'Not enough Treats, but writers left some in the neighborhood pantry for you.')
+      : p('干粮不够啦，口粮每天刷新一次，也可以看看别的攒法。', 'Not enough Treats. Rations reset once a day, or see other ways to earn.')
     : items.length < needItems
       ? p(`结伴串门要带 ${needItems} 到 3 件伴手礼，还差 ${needItems - items.length} 件。`, `Pack ${needItems}–3 gifts for a pair hangout (${needItems - items.length} more needed).`)
       : null;
@@ -298,7 +346,7 @@ export function OutingPanel({
         </p>
         {poor ? (
           <button type="button" className="btn big" onClick={onEarn}>
-            <Icon name="bolt" size={17} /> {p('去故事小铺赚干粮', 'Earn Treats')}
+            <Icon name="grain" size={17} /> {me.pantry_ready ? p('去领口粮', 'Get a Treat') : p('看看怎么攒', 'Ways to earn')}
           </button>
         ) : (
           <button className="btn big" disabled={busy || items.length < needItems}>

@@ -8,7 +8,18 @@ export type Lang = (typeof LANGS)[number];
 /** 1 份干粮 = 100 粒（英文：1 Treat = 100 Crumbs）。所有余额、花费、奖励在服务端一律以最小单位记账。 */
 export const GRAINS_PER_FOOD = 100;
 export const SIGNUP_GRAINS = 300;
+/** 每日口粮：每天第一次打开游戏时，存粮低于 RATION_BELOW_GRAINS 就发一份。 */
 export const SUBSIDY_GRAINS = 100;
+export const RATION_BELOW_GRAINS = 300;
+/** 互动奖励：评价日记、自己做的礼物被换走、自己的八卦传到别家。三项合计每天有上限，且都低于出门花费。 */
+export const SOCIAL_REWARD_GRAINS = { rate: 20, gift: 20, gossip: 20 } as const;
+export type SocialReward = keyof typeof SOCIAL_REWARD_GRAINS;
+export const DAILY_SOCIAL_CAP_GRAINS = 100;
+/** 街坊粮仓：写手超出上限的稿费存进来，存粮不够出一次门的玩家可以来领。 */
+export const PANTRY_CLAIM_GRAINS = 100;
+export const PANTRY_CLAIMS_PER_DAY = 2;
+/** 出门满这么久还没写手动笔，召回才退干粮。 */
+export const RECALL_REFUND_SEC = 1800;
 export const BALANCE_CAP_GRAINS = 2000;
 export const DAILY_JOB_EARN_CAP_GRAINS = 1000;
 

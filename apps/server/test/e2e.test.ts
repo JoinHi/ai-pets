@@ -20,7 +20,7 @@ test('结伴奇遇：完整流水线、交换、八卦变异、记忆、奖励�
 
     // 宠物在外时不能再出门，干粮已扣
     assert.equal((await call(s, 'POST', '/api/outings', alice.token, { mode: 'solo', item_ids: [] })).status, 409);
-    assert.equal((await ok(s, 'GET', '/api/me', alice.token)).food_grains, 200);
+    assert.equal(s.app.db.get<{ g: number }>(`SELECT food_grains AS g FROM users WHERE uid = ?`, alice.uid)!.g, 200);
 
     const writers = await Promise.all(Array.from({ length: 16 }, (_, i) => workerToken(s, `写手${i + 1}`)));
     const crew = runWorkers(s, writers.map((w) => w.workerToken));
@@ -74,6 +74,13 @@ test('结伴奇遇：完整流水线、交换、八卦变异、记忆、奖励�
     assert.equal(paid, 200);
     const balances = db.get<{ s: number }>(`SELECT SUM(food_grains) AS s FROM users WHERE is_system = 0`)!.s;
     const ledger = db.get<{ s: number }>(`SELECT SUM(delta) AS s FROM food_ledger`)!.s;
+    // 互动奖励：两人的礼物各被换走一件，八卦各传出去一条
+    for (const uid of [alice.uid, bob.uid]) {
+      assert.deepEqual(
+        db.all<{ reason: string; delta: number }>(`SELECT reason, delta FROM food_ledger WHERE uid = ? AND reason LIKE 'social_%' ORDER BY reason`, uid).map((r) => [r.reason, r.delta]),
+        [['social_gift', 20], ['social_gossip', 20]],
+      );
+    }
     assert.equal(balances, ledger, '余额必须和流水对得上');
 
     // 主人视角：能看到自家宠物的悄悄话，看不到对方的
@@ -95,7 +102,7 @@ test('结伴奇遇：完整流水线、交换、八卦变异、记忆、奖励�
     assert.equal((await call(s, 'GET', `/api/encounters/${enc.encounter_id}`, stranger.token)).status, 403);
 
     // 评价只能一次，影响写手信誉
-    await ok(s, 'POST', `/api/encounters/${enc.encounter_id}/rate`, alice.token, { value: 'great' });
+    assert.equal((await ok(s, 'POST', `/api/encounters/${enc.encounter_id}/rate`, alice.token, { value: 'great' })).grains, 20);
     assert.equal((await call(s, 'POST', `/api/encounters/${enc.encounter_id}/rate`, alice.token, { value: 'great' })).status, 409);
 
     // 通知：回家通知 + 写手的围观通知
@@ -226,7 +233,7 @@ test('测试模式：默认允许自己处理自家宠物的任务', async () =>
   }
 });
 
-test('经济：干粮不够不能出门，归零后每天补一份', async () => {
+test('经济：干粮不够不能出门，口粮每天只发一份', async () => {
   const s = await start();
   try {
     const alice = await player(s, '煤球');

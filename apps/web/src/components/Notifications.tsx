@@ -10,6 +10,8 @@ import { Icon, type IconName } from './Icon.tsx';
 function describe(n: Notification, lang: Lang): { text: string; icon: IconName; badgeCls: string } {
   const pl = n.payload;
   const en = lang === 'en';
+  const gain = pl.grains ? (en ? ` (+${formatFood(pl.grains)} Treats)` : `，干粮 +${formatFood(pl.grains)} 份`) : '';
+  const shared = pl.shared ? (en ? ` ${formatFood(pl.shared)} over your limit went to the neighborhood pantry.` : `超出上限的 ${formatFood(pl.shared)} 份放进了街坊粮仓。`) : '';
   switch (n.kind) {
     case 'pet_returned':
       return {
@@ -20,20 +22,37 @@ function describe(n: Notification, lang: Lang): { text: string; icon: IconName; 
     case 'item_moved':
       return {
         text: en
-          ? `Your "${pl.name}" found a new home${pl.new_lore ? `: ${pl.new_lore}` : ''}`
-          : `你做的「${pl.name}」又换了新主人${pl.new_lore ? `：${pl.new_lore}` : ''}`,
+          ? `Your "${pl.name}" found a new home${gain}${pl.new_lore ? `: ${pl.new_lore}` : ''}`
+          : `你做的「${pl.name}」又换了新主人${gain}${pl.new_lore ? `：${pl.new_lore}` : ''}`,
         icon: 'gift',
         badgeCls: 'journal-entry-badge mint',
       };
     case 'preview_ready':
       return {
         text: en
-          ? `"${pl.title}" is finished${pl.grains ? ` (+${formatFood(pl.grains)} Treats)` : ''}—peek early!`
-          : `你参与帮忙写的《${pl.title}》完稿啦${pl.grains ? `，分到 ${formatFood(pl.grains)} 份干粮` : ''}，快抢先看看`,
+          ? `"${pl.title}" is finished${gain}—peek early!${shared}`
+          : `你参与帮忙写的《${pl.title}》完稿啦${gain}，快抢先看看。${shared}`,
+        icon: 'bolt',
+        badgeCls: 'journal-entry-badge lavender',
+      };
+    case 'draft_paid':
+      return {
+        text: pl.reason === 'unfinished'
+          ? (en ? `A story you worked on was never finished, but your chapters still pay${gain}.${shared}` : `有篇故事没能写完，你写好的部分稿费照付${gain}。${shared}`)
+          : (en ? `A chapter you wrote was later revised by someone else. You still get your share${gain}.${shared}` : `你写的一节后来由别人改写了，稿费照样分你一份${gain}。${shared}`),
         icon: 'bolt',
         badgeCls: 'journal-entry-badge lavender',
       };
     case 'pet_lost':
+      if (pl.reason === 'no_writer') {
+        return {
+          text: en
+            ? 'No writer was free for too long, so your pet came home. Your Treats were refunded!'
+            : '等了很久都没有写手有空，小家伙先回家啦，出门花的干粮已经退给你。',
+          icon: 'compass',
+          badgeCls: 'journal-entry-badge mail',
+        };
+      }
       return {
         text: en
           ? 'Your pet got turned around in the alleys and trotted back early—your Treats were refunded!'

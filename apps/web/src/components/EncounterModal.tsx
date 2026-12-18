@@ -2,7 +2,7 @@
 // 支持双语罗生门标识与方案三 7 维度审稿徽章。
 
 import { useEffect, useState } from 'react';
-import type { DiaryOutput, Lang, PlaybackStep, SceneOutput } from '@pets/shared';
+import { formatFood, SOCIAL_REWARD_GRAINS, type DiaryOutput, type Lang, type PlaybackStep, type SceneOutput } from '@pets/shared';
 import { api } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { defaultSprite } from '../pixel.ts';
@@ -45,6 +45,7 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
   const [layer, setLayer] = useState<'show' | 'diary' | 'archive'>('show');
   const [error, setError] = useState<string | null>(null);
   const [rated, setRated] = useState<string | null>(null);
+  const [earned, setEarned] = useState(0);
 
   useEffect(() => {
     api.get<EncounterView>(`/api/encounters/${encounterId}`).then(
@@ -54,7 +55,11 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
   }, [encounterId]);
 
   async function rate(value: 'great' | 'meh') {
-    try { await api.post(`/api/encounters/${encounterId}/rate`, { value }); setRated(value); } catch (e) { setError((e as Error).message); }
+    try {
+      const { grains } = await api.post<{ grains: number }>(`/api/encounters/${encounterId}/rate`, { value });
+      setEarned(grains);
+      setRated(value);
+    } catch (e) { setError((e as Error).message); }
   }
 
   const nameOf = (ref: string) => {
@@ -107,10 +112,11 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
           {rated === 'great'
             ? p('你给这篇奇遇打了「绝了，好爱 ✦」，写手们会收到好评口碑！', 'You rated this "Loved it! ✦"—the writers earned extra reputation!')
             : p('你给这篇奇遇打了「平平淡淡」，我们会参考你的反馈继续打磨。', 'You rated this "A bit flat"—thanks for the honest feedback!')}
+          {earned > 0 && ` ${p(`干粮 +${formatFood(earned)} 份`, `+${formatFood(earned)} Treats`)}`}
         </span>
       ) : (
         <>
-          <span className="q">{p('这篇奇遇合你胃口吗？', 'How was this story?')}</span>
+          <span className="q">{p(`这篇奇遇合你胃口吗？怎么评都送 ${formatFood(SOCIAL_REWARD_GRAINS.rate)} 份干粮`, `How was this story? Either answer earns ${formatFood(SOCIAL_REWARD_GRAINS.rate)} Treats`)}</span>
           <button type="button" className="btn ghost small" onClick={() => void rate('meh')}>{p('平平淡淡', 'A bit flat')}</button>
           <button type="button" className="btn small" onClick={() => void rate('great')}>
             <Icon name="star" size={15} /> {p('绝了，好爱！', 'Loved it!')}

@@ -1932,6 +1932,21 @@ input[type="range"] { accent-color: var(--honey-deep); width: 100%; }
   border: 2px solid #f4d68c;
 }
 .earn-tip p { flex: 1; font-size: 13px; color: #7a510c; font-weight: 600; }
+.earn-tip .btn { flex: none; }
+.recall-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+.recall-row .hint { flex: 1; margin: 0; }
+.recall-row .btn { flex: none; }
+.recall-actions { display: flex; gap: 8px; flex: none; }
+
+/* 干粮罐 */
+.stat-row.food-stats { grid-template-columns: 1fr 1fr; }
+.food-gain { color: #b4730c; font-weight: 800; font-size: 14px; flex: none; }
+.food-ledger { list-style: none; margin: 0; padding: 0; }
+.food-ledger li { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px solid var(--border); font-size: 13.5px; color: var(--ink); }
+.food-ledger li:last-child { border-bottom: 0; }
+.food-ledger li > span:first-child { flex: 1; min-width: 0; }
+.food-ledger b { min-width: 48px; text-align: right; }
+.food-ledger b.in { color: var(--mint-deep); }
 
 /* ═══════════════════════════════════════════════════════
    8. 百宝箱网格（ItemsPanel）& 图鉴详情（ItemDetailModal）
@@ -2861,6 +2876,8 @@ code.block.dim {
   .submit-bar .btn { width: 100%; }
   .paper { padding: 22px 18px 18px; font-size: 16px; }
   .earn-tip { flex-direction: column; align-items: stretch; }
+  .recall-row { flex-direction: column; align-items: stretch; }
+  .recall-actions .btn { flex: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -174,7 +174,7 @@ test('旧账号绑定保留资产，撤销旧钥匙与旧会话，不可跨小�
   assert.equal((await b.send('/api/me')).json().uid, 'second');
   const me = (await a.send('/api/me')).json();
   assert.equal(me.pet.pet_id, 'p');
-  assert.equal(me.food_grains, 42);
+  assert.equal(me.food_grains, 142, '原有 42 粒保留，外加当天口粮 100 粒');
   assert.equal((await a.send('/api/auth/legacy/rotate', {})).statusCode, 403);
 });
 

@@ -82,11 +82,23 @@ CREATE TABLE IF NOT EXISTS food_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   uid TEXT NOT NULL,
   delta INTEGER NOT NULL,
-  reason TEXT NOT NULL,              -- signup / outing / job_reward / subsidy / refund
+  reason TEXT NOT NULL,              -- signup / outing / job_reward / subsidy / refund / social_* / pantry
   ref_id TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_uid ON food_ledger(uid, created_at);
+
+-- 街坊粮仓：每行是一位写手某场奇遇超出上限的稿费，按先进先出被领走
+CREATE TABLE IF NOT EXISTS pantry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  donor_uid TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  left_grains INTEGER NOT NULL,
+  ref_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pantry_left ON pantry(id) WHERE left_grains > 0;
+CREATE INDEX IF NOT EXISTS idx_pantry_donor ON pantry(donor_uid);
 
 CREATE TABLE IF NOT EXISTS pets (
   pet_id TEXT PRIMARY KEY,

@@ -7,18 +7,19 @@
 
 import { EventEmitter } from 'node:events';
 import {
-  PAIR_REWARDS, PROMPT_VERSION, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SOLO_REWARDS, SPRITE_SIZE, STAGE_DEPS,
+  PAIR_REWARDS, PROMPT_VERSION, RECALL_REFUND_SEC, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SOLO_REWARDS, SPRITE_SIZE, STAGE_DEPS,
   type DiaryOutput, type EncounterContext, type JobPayload, type Lang, type LoreOutput, type MemoryOutput,
   type OutlineOutput, type OutlinePickOutput, type PolishOutput, type ReviewOutput, type SceneOutput,
   type SecretOutput, type Stage, type StageContext, type SubmitResponse,
 } from '@pets/shared';
 import type { Config } from './config.ts';
 import { newId, type Db } from './db.ts';
-import { addGrains, creditJobReward, HttpError, takeWorldQuota, worldQuotaLeft } from './economy.ts';
+import { addGrains, creditJobReward, creditSocial, HttpError, takeWorldQuota, worldQuotaLeft } from './economy.ts';
 import {
   buildPairContext, buildSoloContext, relationshipKey, secretSources, type OutingRow,
 } from './context.ts';
 import { buildPrompt } from './prompts.ts';
+import { pickText } from './serverI18n.ts';
 import { validateOutput } from './validate.ts';
 import type { Blocklist } from './safety.ts';
 import { SYSTEM_UID_WORLD } from './seed.ts';
@@ -253,6 +254,37 @@ export class Engine {
     this.db.tx(() => {
       this.releaseExpired(now);
       this.completeReturns(now);
+      this.expireStalled(now);
+    });
+  }
+
+  /** 太久没人动笔的出门，以及停在半路没人接的奇遇：宠物自动回家，干粮退回。 */
+  private expireStalled(now: number) {
+    const cutoff = now - this.config.outingTimeoutSec * 1000;
+    for (const o of this.db.all<OutingRow>(`SELECT * FROM outings WHERE status = 'waiting' AND started_at <= ?`, cutoff)) {
+      this.refundHome(o, null, 'no_writer', now);
+    }
+    const stalled = this.db.all<EncounterRow>(
+      `SELECT e.* FROM encounters e WHERE e.status = 'building' AND e.created_at <= ?
+         AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.encounter_id = e.encounter_id
+           AND (j.status = 'locked' OR j.available_at > ? OR j.done_at > ?))`,
+      cutoff, cutoff, cutoff,
+    );
+    for (const enc of stalled) this.failEncounter(enc, 'wandering_stalled', now);
+  }
+
+  /** 主人召回还没被写手接走的宠物。出门满半小时才退干粮。 */
+  recall(uid: string, now: number, lang: Lang): { refunded: number } {
+    return this.db.tx(() => {
+      const o = this.db.get<OutingRow & { status: string }>(`SELECT * FROM outings WHERE owner_uid = ? AND status != 'returned'`, uid);
+      if (!o) throw new HttpError(409, pickText(lang, '小家伙已经在家啦', 'Your pet is already home!'));
+      if (o.status !== 'waiting') {
+        throw new HttpError(409, pickText(lang, '写手已经动笔了，等故事写完它就回来', 'A writer has already started this story—your pet will be back once it is done'));
+      }
+      this.bringHome(o, now);
+      const refunded = now - o.started_at >= RECALL_REFUND_SEC * 1000 ? o.food_spent : 0;
+      addGrains(this.db, uid, refunded, 'refund', o.outing_id, now);
+      return { refunded };
     });
   }
 
@@ -774,7 +806,7 @@ export class Engine {
   private finalize(enc: EncounterRow, now: number) {
     const db = this.db;
     const ctx = readEncounterContext(enc);
-    const { rows, of } = this.doneOutputs(enc.encounter_id);
+    const { of } = this.doneOutputs(enc.encounter_id);
     const { outline } = this.winningOutline(of);
     if (!outline) throw new Error('finalize 缺少大纲');
     const scenes = this.effectiveScenes(of);
@@ -807,8 +839,9 @@ export class Engine {
       );
       const item = db.get<{ name: string; creator_uid: string }>(`SELECT name, creator_uid FROM items WHERE item_id = ?`, itemId)!;
       transfers.push({ item_id: itemId, name: item.name, to: to.pet === enc.pet_a_id ? 'pet_a' : 'pet_b', new_lore: l?.new_lore ?? null });
+      const grains = item.creator_uid !== to.uid ? creditSocial(db, item.creator_uid, 'gift', itemId, now) : 0;
       if (item.creator_uid !== from.uid && item.creator_uid !== to.uid && item.creator_uid !== SYSTEM_UID_WORLD) {
-        this.notify(item.creator_uid, 'item_moved', { item_id: itemId, name: item.name, new_lore: l?.new_lore ?? null }, now);
+        this.notify(item.creator_uid, 'item_moved', { item_id: itemId, name: item.name, new_lore: l?.new_lore ?? null, grains }, now);
       }
     };
 
@@ -871,6 +904,7 @@ export class Engine {
         newId('sec'), parent.origin_uid, receiver.owner_uid, m.source_secret_id, m.text, m.clue_word,
         parent.generation + 1, enc.encounter_id, now,
       );
+      if (parent.origin_uid !== receiver.owner_uid) creditSocial(db, parent.origin_uid, 'gossip', enc.encounter_id, now);
     }
 
     // 记忆与语感演化（方案三特性）
@@ -951,24 +985,15 @@ export class Engine {
     );
 
     // 发奖励：总量严格守恒
-    const workers = db.all<{ worker_id: string; owner_uid: string }>(
-      `SELECT worker_id, owner_uid FROM workers WHERE worker_id IN (${rows.map(() => '?').join(',')})`,
-      ...rows.map((r) => r.done_by_worker),
-    );
-    const ownerOf = new Map(workers.map((w) => [w.worker_id, w.owner_uid]));
-    const jobs = db.all<{ done_by_worker: string; reward_grains: number }>(
-      `SELECT done_by_worker, reward_grains FROM jobs WHERE encounter_id = ? AND status = 'done'`, enc.encounter_id,
-    );
-    const byOwner = new Map<string, number>();
-    for (const j of jobs) {
-      const owner = ownerOf.get(j.done_by_worker);
-      if (owner) byOwner.set(owner, (byOwner.get(owner) ?? 0) + j.reward_grains);
-    }
-    for (const [owner, amount] of byOwner) {
-      const credited = creditJobReward(db, owner, amount, enc.encounter_id, now);
-      if (!db.get(`SELECT 1 FROM users WHERE uid = ? AND is_system = 1`, owner)) {
-        this.notify(owner, 'preview_ready', { encounter_id: enc.encounter_id, title: outline.title, grains: credited }, now);
-      }
+    const finalAuthors = new Set(db.all<{ owner_uid: string }>(
+      `SELECT DISTINCT w.owner_uid FROM jobs j JOIN workers w ON w.worker_id = j.done_by_worker WHERE j.encounter_id = ?`, enc.encounter_id,
+    ).map((r) => r.owner_uid));
+    for (const [owner, amount] of this.writerShares(enc.encounter_id)) {
+      const { credited, shared } = creditJobReward(db, owner, amount, enc.encounter_id, now);
+      if (db.get(`SELECT 1 FROM users WHERE uid = ? AND is_system = 1`, owner)) continue;
+      // 稿子全被重写掉的人看不了抢先围观，只告诉他稿费到了
+      if (finalAuthors.has(owner)) this.notify(owner, 'preview_ready', { encounter_id: enc.encounter_id, title: outline.title, grains: credited, shared }, now);
+      else this.notify(owner, 'draft_paid', { reason: 'rewritten', grains: credited, shared }, now);
     }
 
     for (const o of [outA, outB]) {
@@ -996,15 +1021,46 @@ export class Engine {
     db.run(`UPDATE jobs SET status = 'failed', locked_by_worker = NULL WHERE encounter_id = ? AND status != 'done'`, enc.encounter_id);
     for (const id of [enc.outing_a_id, enc.outing_b_id]) {
       if (!id) continue;
-      const o = db.get<OutingRow>(`SELECT * FROM outings WHERE outing_id = ?`, id)!;
-      this.bringHome(o, now);
-      addGrains(db, o.owner_uid, o.food_spent, 'refund', enc.encounter_id, now);
-      this.notify(o.owner_uid, 'pet_lost', {
-        encounter_id: enc.encounter_id,
-        reason: reasonCode,
-        refund_grains: o.food_spent,
-      }, now);
+      this.refundHome(db.get<OutingRow>(`SELECT * FROM outings WHERE outing_id = ?`, id)!, enc.encounter_id, reasonCode, now);
     }
+    // 已经通过的稿子照付稿费。主人刚拿回退款，不再给自家故事付第二次
+    for (const [owner, amount] of this.writerShares(enc.encounter_id)) {
+      if (owner === enc.owner_a_uid || owner === enc.owner_b_uid) continue;
+      const { credited, shared } = creditJobReward(db, owner, amount, enc.encounter_id, now);
+      if (credited + shared > 0) this.notify(owner, 'draft_paid', { reason: 'unfinished', grains: credited, shared }, now);
+    }
+  }
+
+  private refundHome(o: OutingRow, encounterId: string | null, reason: string, now: number) {
+    this.bringHome(o, now);
+    addGrains(this.db, o.owner_uid, o.food_spent, 'refund', encounterId ?? o.outing_id, now);
+    this.notify(o.owner_uid, 'pet_lost', { encounter_id: encounterId, reason, refund_grains: o.food_spent }, now);
+  }
+
+  /** 每位写手该得的稿费。一道工序被打回重写时，所有交过合格稿的人平分，除不尽的归最后一位。 */
+  private writerShares(encounterId: string): Map<string, number> {
+    const rows = this.db.all<{ job_id: string; reward_grains: number; owner_uid: string }>(
+      `SELECT j.job_id, j.reward_grains, w.owner_uid FROM jobs j
+       JOIN job_results r ON r.job_id = j.job_id AND r.accepted = 1
+       JOIN workers w ON w.worker_id = r.worker_id
+       WHERE j.encounter_id = ? ORDER BY r.result_id`,
+      encounterId,
+    );
+    const jobs = new Map<string, { reward: number; owners: string[] }>();
+    for (const row of rows) {
+      const job = jobs.get(row.job_id) ?? { reward: row.reward_grains, owners: [] };
+      job.owners = [...job.owners.filter((o) => o !== row.owner_uid), row.owner_uid];
+      jobs.set(row.job_id, job);
+    }
+    const shares = new Map<string, number>();
+    for (const { reward, owners } of jobs.values()) {
+      const each = Math.floor(reward / owners.length);
+      owners.forEach((owner, i) => {
+        const part = i === owners.length - 1 ? reward - each * (owners.length - 1) : each;
+        shares.set(owner, (shares.get(owner) ?? 0) + part);
+      });
+    }
+    return shares;
   }
 
   /** 宠物回家：随身物品摆回房间（换来的新物品找个空位放下），八卦回到留言板。 */

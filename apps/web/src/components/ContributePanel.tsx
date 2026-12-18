@@ -70,6 +70,7 @@ function mcpSetup(client: ClientId, url: string, lang: Lang): { where: string; s
 interface WorkersResponse {
   workers: WorkerInfo[];
   earned_grains: number;
+  shared_grains: number;
   total_done: number;
   today_done: number;
   active_job: ActiveJobInfo | null;
@@ -201,6 +202,9 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
               <div className="assist-sub">
                 <div>{p('今日写成', 'Today')} <b>{data.today_done}</b> {p('节', 'chapters')}</div>
                 <div>{p('已赚干粮', 'Earned')} <b>{formatFood(data.earned_grains)}</b> {p('份', 'Treats')}</div>
+                {data.shared_grains > 0 && (
+                  <div>{p('分给街坊', 'Shared')} <b>{formatFood(data.shared_grains)}</b> {p('份', 'Treats')}</div>
+                )}
               </div>
             </div>
             {data.recent_done.length > 0 && (

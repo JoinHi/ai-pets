@@ -14,6 +14,7 @@ import { ItemDetailModal } from './components/ItemDetailModal.tsx';
 import { ItemsPanel } from './components/ItemsPanel.tsx';
 import { BoardPanel } from './components/BoardPanel.tsx';
 import { OutingPanel } from './components/OutingPanel.tsx';
+import { FoodPanel } from './components/FoodPanel.tsx';
 import { DiaryPanel } from './components/DiaryPanel.tsx';
 import { ContributePanel } from './components/ContributePanel.tsx';
 import { EncounterModal } from './components/EncounterModal.tsx';
@@ -70,17 +71,23 @@ export function App() {
     return () => { live = false; };
   }, [result]);
 
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const { me: m, room: r } = await api.get<{ me: Me; room: Room }>('/api/home');
       setLoadFailed(false);
       setMe(m);
       setRoom(r);
+      if (m.ration_arrived) notify(p('今天的口粮到了，干粮 +1 份', 'Today\'s ration is here: +1 Treat'));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) location.replace('/');
       else setLoadFailed(true);
     }
-  }, []);
+  }, [notify, p]);
 
   useEffect(() => { if (loggedIn) void refresh(); }, [loggedIn, refresh]);
 
@@ -95,11 +102,6 @@ export function App() {
       document.removeEventListener('visibilitychange', visible);
     };
   }, [loggedIn, wandering, refresh]);
-
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 2600);
-  }, []);
 
   if (loadFailed && !me) return <div className="onboarding-page"><button className="btn" onClick={() => location.reload()}>{p('连接失败，点击重试', 'Connection failed. Retry')}</button></div>;
   if (login && !loggedIn) return <Welcome sky={sky} status={login} failed={!!result} />;
@@ -220,8 +222,8 @@ export function App() {
           <button
             type="button"
             className="food-pill"
-            title={p('干粮：送宠物出门要花干粮，点此去故事小铺帮写赚干粮', 'Treats: used for outings. Tap to earn more at the Story Workshop')}
-            onClick={() => setRoute('contribute')}
+            title={p('干粮：送宠物出门要花干粮，点此看看怎么攒', 'Treats: used for outings. Tap to see how to get more')}
+            onClick={() => setRoute('food')}
           >
             <span className="food-pill-ico"><Icon name="grain" size={15} /></span>
             <span className="food-pill-val">{formatFood(me.food_grains)}</span>
@@ -407,7 +409,7 @@ export function App() {
             room={room}
             onChanged={refresh}
             notify={notify}
-            onEarn={() => setRoute('contribute')}
+            onEarn={() => setRoute('food')}
             onGoItems={() => setRoute('items')}
             onGoBoard={() => setRoute('board')}
           />
@@ -445,6 +447,26 @@ export function App() {
           onClose={() => setRoute(null)}
         >
           <BoardPanel room={room} onChanged={refresh} notify={notify} />
+        </Modal>
+      )}
+
+      {route === 'food' && (
+        <Modal
+          title={p('干粮罐', 'Treat Jar')}
+          sub={p('每天的口粮、街坊粮仓和攒干粮的办法', 'Daily rations, the neighborhood pantry, and ways to earn')}
+          icon="grain"
+          iconTone="honey"
+          onClose={() => setRoute(null)}
+        >
+          <FoodPanel
+            me={me}
+            onChanged={refresh}
+            notify={notify}
+            onGoDiary={() => setRoute('diary')}
+            onGoItems={() => setRoute('items')}
+            onGoBoard={() => setRoute('board')}
+            onGoWorkshop={() => setRoute('contribute')}
+          />
         </Modal>
       )}
 

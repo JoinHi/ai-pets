@@ -110,7 +110,7 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
             <button className="btn big block" disabled={busy || !nickname.trim() || (status.inviteRequired && !invite.trim()) || (!!status.siteKey && !challenge)}>
               <Icon name="sparkle" size={18} /> {busy ? p('正在擦亮门牌……', 'Warming up...') : p('拎包入住', 'Move In')}
             </button>
-            <p className="hint">{p('入住送 3 份干粮。已有宠物？请先用旧钥匙回家，再绑定账号。', 'Includes 3 Treats. Already have a pet? Use your old key first, then link your account.')}</p>
+            <p className="hint">{p('入住送 3 份干粮，之后每天来都有口粮。已有宠物？请先用旧钥匙回家，再绑定账号。', 'Includes 3 Treats, plus a ration on the days you visit. Already have a pet? Use your old key first, then link your account.')}</p>
           </> : <>
             <p className="hint">{availability}</p>
             {status.pending && status.reason && status.reason !== 'closed' && !expired ?

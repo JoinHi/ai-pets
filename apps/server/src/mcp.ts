@@ -221,9 +221,16 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string): Mcp
         : undefined;
       const s = progressStats(now);
       const stageName = job ? `${STAGE_LABEL.zh[job.stage] ?? job.stage}${job.part ? `（${job.part}）` : ''}` : '任务';
+      const paid = job && enc?.status === 'done'
+        ? db.get<{ credited: number; shared: number }>(
+          `SELECT (SELECT COALESCE(SUM(delta), 0) FROM food_ledger WHERE uid = ? AND reason = 'job_reward' AND ref_id = ?) AS credited,
+                  (SELECT COALESCE(SUM(amount), 0) FROM pantry WHERE donor_uid = ? AND ref_id = ?) AS shared`,
+          worker.owner_uid, job.encounter_id, worker.owner_uid, job.encounter_id,
+        )
+        : undefined;
       const rewardLine = job
-        ? enc?.status === 'done'
-          ? `本单报酬 ${formatFood(job.reward_grains)} 份干粮（${job.reward_grains} 粒），该场奇遇已全部写完，整场干粮已入账！`
+        ? paid
+          ? `该场奇遇已全部写完，你这一场入账 ${formatFood(paid.credited)} 份干粮${paid.shared > 0 ? `，超出上限的 ${formatFood(paid.shared)} 份放进了街坊粮仓，留给没干粮的玩家` : ''}！`
           : `本单报酬 ${formatFood(job.reward_grains)} 份干粮（${job.reward_grains} 粒，整场奇遇写完后统一入账）。`
         : '';
       const hourlyLine = config.mcpMaxJobsPerHour > 0 ? `｜本小时 ${s.used}/${config.mcpMaxJobsPerHour} 单` : '';
