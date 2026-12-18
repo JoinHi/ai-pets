@@ -1,7 +1,7 @@
 // 服务端下发给 Worker 的任务载荷。Prompt 由服务端组装（改规则不用所有 Worker 升级），
 // 同时附上结构化的 context，供 mock 模式和调试使用。
 
-import type { Lang, OutingMode, OutingRelation, Stage } from './constants.ts';
+import type { Lang, OutingMode, OutingRelation, SoloReason, Stage } from './constants.ts';
 import type {
   DiaryOutput, LoreOutput, OutlineOutput, OutlinePickOutput, PolishOutput, SceneOutput, SecretOutput,
 } from './schemas.ts';
@@ -57,6 +57,34 @@ export interface LocationBrief {
   recent_lore: string[];
 }
 
+/** 首批 6 个铃铛镇跨场小开头快照（双候选大纲共用）。 */
+export interface StorySeedBrief {
+  seed_id: string;
+  title: string;
+  premise: string;
+  detail: string;
+  preferred_locations: string[];
+  preferred_npcs: string[];
+}
+
+/** 本场需要自然接续的短篇前情线索（仅含当事宠物亲历过的真实细节）。 */
+export interface SequelHookBrief {
+  hook_id: string;
+  seed_id: string;
+  seed_title: string;
+  arc_step: number;
+  source_encounter_id: string;
+  source_title: string;
+  source_summary: string;
+  key_detail: string;
+  next_hint: string;
+  continuation_beat: string;
+  carrier_side: 'pet_a' | 'pet_b';
+  /** 仅当本场正好再次遇到原约定好友时才会带入，绝不向第三只宠物泄密。 */
+  friend_cue?: string | null;
+  preferred_npcs: string[];
+}
+
 /** 奇遇创建时拍下的快照，之后所有工序都基于它。 */
 export interface EncounterContext {
   kind: OutingMode;
@@ -74,12 +102,18 @@ export interface EncounterContext {
   relationship: { type: string; encounter_count: number; intimacy: number; tension: number } | null;
   /** 结伴来源：公海偶遇 / 好友双向约伴 / 好友敲门请客客串。 */
   outing_relation?: OutingRelation;
+  /** 独行触发原因（旧版主动独行 / 8% 街坊邀约 / 随缘超时 / 连独行保护超时）。 */
+  solo_reason?: SoloReason | null;
   /** 离线客串模式：pet_b 由好友敲门拉出门，不交换真实物品、不侵入 B 资产。 */
   guest_mode?: boolean;
   /** 双向约伴发起时附带的简短小纸条。 */
   invite_note?: string | null;
   /** 老友重逢：最近共同奇遇的公开回忆摘要（供大纲与分幕回调）。 */
   shared_history?: string[];
+  /** 本场选定的小镇跨场小开头（两份候选大纲共用同一份快照）。 */
+  story_seed?: StorySeedBrief | null;
+  /** 若本场接续宠物前情线索，这里记录真实亲历细节与建议接续方向。 */
+  sequel_hook?: SequelHookBrief | null;
   /** 独行奇遇：漂流瓶池里能捡到的物品。 */
   finds: ItemBrief[];
   wild_item_allowed: boolean;

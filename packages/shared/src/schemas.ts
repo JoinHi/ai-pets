@@ -3,11 +3,17 @@
 
 import { z } from 'zod';
 import {
-  EMOTES, PLAYBACK_ACTIONS, RELATION_TYPES, REWRITABLE_STAGES, normalizeRelationType,
+  EMOTES, LIMITS, PLAYBACK_ACTIONS, RELATION_TYPES, REWRITABLE_STAGES, normalizeRelationType,
 } from './constants.ts';
 
 const id = z.string().min(1).max(64);
 const text = (max: number) => z.string().trim().min(1).max(max);
+const clip = (s: string, max: number) => [...s].slice(0, max).join('');
+/** 温和截断可选修饰文本，避免多写几个字就打回整道工序（同时限制原始长度防恶意大包）。 */
+const softOptionalText = (max: number, rawMax = Math.max(max * 4, 600)) =>
+  z.string().trim().max(rawMax).transform((s) => (s ? clip(s, max) : null));
+const softNonEmpty = (max: number, rawMax = Math.max(max * 4, 600)) =>
+  z.string().trim().min(1).max(rawMax).transform((s) => clip(s, max));
 const side = z.enum(['pet_a', 'pet_b']);
 
 export const TwistPlan = z.object({
@@ -21,6 +27,8 @@ export const OutlineOutput = z.object({
   title: text(140),
   location_id: id,
   scene_card: text(140),
+  /** 大纲定稿后在「在路上」页展示的一句不剧透现场画面钩子。 */
+  live_hook: softOptionalText(140).nullable().optional(),
   acts: z.array(z.object({ act: z.number().int().optional(), beat: text(900) })).min(2).max(5),
   conflict: text(800),
   /** 导演圣经：伏笔 → 误导 → 神转折 → 克制温馨落点。 */
@@ -154,6 +162,12 @@ const RelationEnum = z.preprocess(
   z.enum(RELATION_TYPES),
 );
 
+const SequelClue = z.object({
+  key_detail: softNonEmpty(180),
+  next_hint: softNonEmpty(180),
+  friend_cue: softOptionalText(LIMITS.inviteNote).nullable().optional(),
+});
+
 export const MemoryOutput = z.object({
   memories: z.object({
     pet_a: z.array(Memory).min(1).max(6),
@@ -169,6 +183,10 @@ export const MemoryOutput = z.object({
     intimacy_delta: z.number().int().min(-3).max(3),
     tension_delta: z.number().int().min(-3).max(3),
   }).optional(),
+  /** 可选短篇续篇线索：留给接下来 3 趟出门里自然接上的生活细节与下回暗号。 */
+  sequel_clue: SequelClue.nullable().optional(),
+  /** 双语奇遇时供 pet_b 使用的母语续篇线索（与 sequel_clue 对应同一事件）。 */
+  sequel_clue_b: SequelClue.nullable().optional(),
 });
 export type MemoryOutput = z.infer<typeof MemoryOutput>;
 

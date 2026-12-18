@@ -1,6 +1,6 @@
 // 前端 API 客户端。登录会话使用 HttpOnly Cookie，每次请求自动附带当前语言 X-Lang。
 
-import type { FootprintSticker, Lang, OutingRelation, RoomVisibility } from '@pets/shared';
+import type { FootprintSticker, Lang, OutingRelation, RoomVisibility, SoloReason } from '@pets/shared';
 
 const TOKEN_KEY = 'pets_token';
 let currentLang: Lang = 'zh';
@@ -136,6 +136,7 @@ export interface Outing {
   lang?: Lang;
   started_at: number;
   return_at: number | null;
+  pool_entered_at?: number | null;
   target_pet_id?: string | null;
   target_pet_name?: string | null;
   target_mode?: 'invite_wait' | 'invite_paired' | 'guest' | null;
@@ -143,6 +144,12 @@ export interface Outing {
   fallback_to_public?: boolean;
   free_recall?: boolean;
   invite_id?: string | null;
+  encounter_kind?: 'pair' | 'solo' | null;
+  encounter_relation?: OutingRelation | null;
+  encounter_npc_name?: string | null;
+  encounter_location_name?: string | null;
+  outline_ready?: boolean;
+  live_hook?: string | null;
   progress: { done: number; total: number; encounter_status: string } | null;
 }
 
@@ -178,7 +185,13 @@ export interface EncounterBrief {
   lang?: Lang;
   bilingual_mode?: boolean;
   outing_relation?: OutingRelation;
+  solo_reason?: SoloReason | null;
   guest_mode?: boolean;
+  is_reunion?: boolean;
+  partner_name?: string | null;
+  npc_name?: string | null;
+  story_seed_title?: string | null;
+  has_previous_episode?: boolean;
   location: string;
   hook: string;
   finished_at: number;

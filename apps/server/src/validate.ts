@@ -67,6 +67,10 @@ function checkOutline(o: OutlineOutput, ctx: StageContext, errors: string[]): Ou
   if (!o.twist) {
     errors.push(errMsg(lang, '缺少导演圣经的 twist（伏笔/误导/神转折/温馨落点）结构', 'Missing required twist object (setup, misdirection, payoff, warm_beat)'));
   }
+  if (o.live_hook) {
+    const hookHit = bannedIn(o.live_hook, lang);
+    if (hookHit) errors.push(errMsg(lang, `live_hook 里出现了禁用 AI 腔“${hookHit}”`, `live_hook contains banned AI cliché "${hookHit}"`));
+  }
   if (e.kind === 'pair') {
     delete o.find;
     if (!o.trade) {
@@ -345,6 +349,15 @@ function checkMemory(m: MemoryOutput, ctx: StageContext, errors: string[]): Memo
         errors.push(errMsg(lang, `${side} 的单条记忆太长（不超过 ${maxLen} 字）`, `${side} memory too long (max ${maxLen} chars)`));
       }
     }
+  }
+  if (e.sequel_hook && e.sequel_hook.arc_step >= 2) {
+    m.sequel_clue = null;
+    delete m.sequel_clue_b;
+  } else if (e.kind === 'solo' || e.guest_mode) {
+    if (m.sequel_clue) m.sequel_clue.friend_cue = null;
+    delete m.sequel_clue_b;
+  } else if (!e.bilingual_mode) {
+    delete m.sequel_clue_b;
   }
   return m;
 }

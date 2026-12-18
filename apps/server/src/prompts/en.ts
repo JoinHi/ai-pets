@@ -89,6 +89,23 @@ function encounterMaterial(e: EncounterContext) {
   if (e.npc) m.npc = { ref: 'npc', name: e.npc.name, persona: e.npc.persona };
   if (e.invite_note) m.invite_note = e.invite_note;
   if (e.shared_history?.length) m.shared_past_adventures = e.shared_history;
+  if (e.story_seed) {
+    m.town_story_seed = {
+      theme: e.story_seed.title,
+      opening_spark: e.story_seed.premise,
+      signature_detail: e.story_seed.detail,
+    };
+  }
+  if (e.sequel_hook) {
+    m.active_sequel_thread = {
+      carrier: e.sequel_hook.carrier_side,
+      previous_title: e.sequel_hook.source_title,
+      experienced_detail: e.sequel_hook.key_detail,
+      lingering_hook: e.sequel_hook.next_hint,
+      suggested_continuation: e.sequel_hook.continuation_beat,
+      ...(e.sequel_hook.friend_cue ? { friend_codeword: e.sequel_hook.friend_cue } : {}),
+    };
+  }
   if (e.relationship) {
     const label = RELATION_LABELS.en[e.relationship.type as keyof typeof RELATION_LABELS.en] ?? e.relationship.type;
     m.relationship_history = {
@@ -169,9 +186,11 @@ ${e.guest_mode ? `[SPONTANEOUS DOOR-KNOCK HANGOUT]
 pet_a marched right up to friend pet_b's cottage and dragged a half-asleep pet_b out for an impromptu stroll! Play up the contrast between uninvited enthusiasm and grumpy reluctant tagging along.` : ''}
 ${e.invite_note ? `[INVITE NOTE] The friend invite came with a note (see invite_note in the material)—weave it in or let the pets hilariously misread it.` : ''}
 ${e.shared_history?.length ? `[OLD FRIENDS REUNION] These two have met before! Call back naturally to at least one detail from shared_past_adventures or relationship_history while steering into a totally fresh conflict.` : ''}
+${e.sequel_hook ? `[SEQUEL CONTINUATION] \`active_sequel_thread\` in the material is a real detail ${e.sequel_hook.carrier_side} actually lived through! Weave it naturally into today's main plot (if \`shared_past_adventures\` also exists, braid them into one smooth thread instead of bolting on two separate callbacks). Only reference details actually present in the material—never invent events the pet never saw. Story-only props (a biscuit, sweet potato, cardboard) stay in the story and never touch real inventory.` : e.story_seed ? `[BELLBROOK STORY SPARK] Riff freely on \`town_story_seed\` ("${e.story_seed.title}") as a lively opening image and concrete detail—let pet quirks and parting tips derail it delightfully! Deliver a complete, laugh-out-loud ending in this single episode so nobody ever needs multiple episodes to enjoy it; story-only props never alter real inventory.` : ''}
 
 Field requirements:
 - title: Punchy storybook/tabloid headline, witty and concrete, 3 to 12 words (under 75 chars).
+- live_hook: One brief, vivid, spoiler-free snapshot shown while the pet is still out (8 to 20 words, max 115 chars, matching the real script—e.g. "Under the tin awning, a second pair of wet pawprints just appeared beside the dry brick.").
 - acts: 3 to 4 acts (2 to 4 for solo). Each \`beat\` should be 50 to 120 words: exact physical action, sensory prop, who is bluffing, where the setup plants and pays off, and the hook into the next act.
 - conflict: The core comedic friction, rooted directly in at least one pet's secret quirk, personality, or catchphrase.
 - twist: Required object with \`setup\`, \`misdirection\`, \`payoff\`, and \`warm_beat\`. Be concrete—zero vague summaries.
@@ -188,7 +207,7 @@ Field requirements:
 - sightings: Up to 2 un-traded carried items one pet noticed and judged unfairly ([] if the other carried nothing).
 
 JSON shape:
-{"title":"...","location_id":"...","scene_card":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","pet_b":"..."},"callbacks":["..."],"tip_response":{"pet_a":"...","pet_b":"..."},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"..."' : 'null'},"b_gives_item_id":${canTrade ? '"..."' : 'null'},"reason":"..."},"sightings":[]}`
+{"title":"...","location_id":"...","scene_card":"...","live_hook":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","pet_b":"..."},"callbacks":["..."],"tip_response":{"pet_a":"...","pet_b":"..."},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"..."' : 'null'},"b_gives_item_id":${canTrade ? '"..."' : 'null'},"reason":"..."},"sightings":[]}`
     : `- find: The solo pet may bring home one thing (choose at most one, or neither):
   1. Pick up a drifting player item from "Roadside Finds" (copy item_id verbatim).
   2. ${e.wild_item_allowed ? 'Receive a quirky wild item from the NPC: provide wild_item.name (2–5 vivid words, max 36 chars) and wild_item.description (20–65 words with fun history/sensory detail).' : '(Today\'s wild item quota is used up; wild_item MUST be null.)'}
@@ -198,7 +217,7 @@ Roadside Finds:
 ${material(e.finds.length ? e.finds.map(itemMaterial) : '(Nothing drifting on the roadside today)')}
 
 JSON shape:
-{"title":"...","location_id":"...","scene_card":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","npc":"..."},"callbacks":[],"tip_response":{"pet_a":"..."},"find":{"item_id":null,"wild_item":{"name":"...","description":"..."},"reason":"..."}}`;
+{"title":"...","location_id":"...","scene_card":"...","live_hook":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","npc":"..."},"callbacks":[],"tip_response":{"pet_a":"..."},"find":{"item_id":null,"wild_item":{"name":"...","description":"..."},"reason":"..."}}`;
 
   return [
     { role: 'system', content: system },
@@ -581,6 +600,17 @@ function buildMemory(ctx: StageContext): ChatMessage[] {
 2. **Voice Evolution (\`voice_evolution\`, Scheme 3 signature)**: Extract 1 brand-new tiny habit, prejudice, or verbal quirk this pet picked up from today (e.g. "now sniffs every piece of chalk suspiciously before trusting it"). Future encounters will feed this back so the pet genuinely grows a lived-in voice over time!
 3. **Bilingual note**: Write \`pet_a\`'s memories and \`voice_evolution\` in ${e.pet_a.lang === 'zh' ? 'natural Chinese' : 'natural English'}${pair && e.pet_b ? `, and \`pet_b\`'s in ${e.pet_b.lang === 'zh' ? 'natural Chinese' : 'natural English'}` : ''}.`;
 
+  const wrapUp = Boolean(e.sequel_hook && e.sequel_hook.arc_step >= 2);
+  const needBilingualClue = pair && !e.guest_mode && Boolean(e.bilingual_mode && e.pet_b && e.pet_b.lang !== e.pet_a.lang);
+  const clueLangA = e.pet_a.lang === 'zh' ? 'natural Chinese' : 'natural English';
+  const clueLangB = e.pet_b?.lang === 'zh' ? 'natural Chinese' : 'natural English';
+  const sequelReq = wrapUp
+    ? '- sequel_clue: This episode wraps up the short sequel arc, so set sequel_clue to null.'
+    : `- sequel_clue (optional; return null for clean standalone endings): Only if this episode genuinely left a fun concrete detail worth echoing in the next 3 trips, write it in ${clueLangA} as {"key_detail":"concrete detail actually lived today (max 120 chars; never expose private invite notes)","next_hint":"where a sequel might pop up next (max 120 chars)"${pair && !e.guest_mode ? ',"friend_cue":"short playful invite codeword for this partner (max 55 chars, or null)"' : ''}}; otherwise return null.${needBilingualClue ? `\n- sequel_clue_b (bilingual pair): Whenever sequel_clue is non-null, also provide sequel_clue_b in ${clueLangB} with the same shape for pet_b; otherwise set it to null.` : ''}`;
+  const sequelSample = wrapUp
+    ? ',"sequel_clue":null'
+    : `,"sequel_clue":{"key_detail":"...","next_hint":"..."${pair && !e.guest_mode ? ',"friend_cue":"..."' : ''}}${needBilingualClue ? `,"sequel_clue_b":{"key_detail":"……","next_hint":"……","friend_cue":"……"}` : ''}`;
+
   const user = `Task: Distill this encounter into long-term pet memories, voice evolution notes, and relationship update.
 
 ${material(encounterMaterial(e))}
@@ -596,9 +626,10 @@ Requirements:
   - type: "event", "object" (set \`about\` to the person/pet/item name), or "self".
 - voice_evolution: 1 (max 2) new habit/quirk/prejudice note per pet, max 120 chars in English (max 50 chars in Chinese).
 ${pair ? `- relationship_suggestion: pick \`type\` from canonical keys: ${relMap}; \`intimacy_delta\` and \`tension_delta\` are integers from -3 to 3.` : '- Solo adventures do not include relationship_suggestion.'}
+${sequelReq}
 
-Output JSON:
-{"memories":{"pet_a":[{"type":"object","about":"...","text":"..."}]${pair ? ',"pet_b":[{"type":"event","text":"..."}]' : ''}},"voice_evolution":{"pet_a":["..."]${pair ? ',"pet_b":["..."]' : ''}}${pair ? ',"relationship_suggestion":{"type":"frenemy","intimacy_delta":1,"tension_delta":1}' : ''}}`;
+Output JSON (use "sequel_clue": null if the story wrapped up cleanly):
+{"memories":{"pet_a":[{"type":"object","about":"...","text":"..."}]${pair ? ',"pet_b":[{"type":"event","text":"..."}]' : ''}},"voice_evolution":{"pet_a":["..."]${pair ? ',"pet_b":["..."]' : ''}}${pair ? ',"relationship_suggestion":{"type":"frenemy","intimacy_delta":1,"tension_delta":1}' : ''}${sequelSample}}`;
 
   return [
     { role: 'system', content: system },

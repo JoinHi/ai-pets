@@ -393,6 +393,31 @@ CREATE TABLE IF NOT EXISTS room_footprints (
   UNIQUE(host_uid, visitor_uid, day)
 );
 CREATE INDEX IF NOT EXISTS idx_footprints_host ON room_footprints(host_uid, created_at DESC);
+
+-- 宠物短篇续篇线索（每只宠物最多保留 1 条 active，3 趟本人实际出门并结算内可自然接续一次）
+CREATE TABLE IF NOT EXISTS pet_sequel_hooks (
+  hook_id TEXT PRIMARY KEY,
+  pet_id TEXT NOT NULL,
+  owner_uid TEXT NOT NULL,
+  source_encounter_id TEXT NOT NULL,
+  seed_id TEXT NOT NULL,
+  arc_step INTEGER NOT NULL DEFAULT 1,
+  source_title TEXT NOT NULL,
+  source_summary TEXT NOT NULL,
+  key_detail TEXT NOT NULL,
+  next_hint TEXT NOT NULL,
+  preferred_npcs_json TEXT NOT NULL DEFAULT '[]',
+  partner_pet_id TEXT,
+  partner_owner_uid TEXT,
+  partner_pet_name TEXT,
+  friend_cue TEXT,
+  remaining_trips INTEGER NOT NULL DEFAULT 3,
+  status TEXT NOT NULL DEFAULT 'active',                  -- active / consumed / expired / replaced
+  consumed_encounter_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sequel_hooks_pet ON pet_sequel_hooks(pet_id, status, created_at DESC);
 `;
 
 export type Row = Record<string, SQLInputValue>;
@@ -430,7 +455,21 @@ export class Db {
       ['outings', 'fallback_to_public', 'INTEGER NOT NULL DEFAULT 1'],
       ['outings', 'free_recall', 'INTEGER NOT NULL DEFAULT 0'],
       ['outings', 'invite_id', 'TEXT'],
+      ['outings', 'rule_version', 'INTEGER NOT NULL DEFAULT 1'],
+      ['outings', 'origin_channel', "TEXT NOT NULL DEFAULT 'random'"],
+      ['outings', 'solo_invite_eligible', 'INTEGER NOT NULL DEFAULT 0'],
+      ['outings', 'solo_invite_rolled', 'INTEGER'],
+      ['outings', 'prev_own_kind', 'TEXT'],
+      ['outings', 'first_pool_entered_at', 'INTEGER'],
+      ['outings', 'claimed_at', 'INTEGER'],
+      ['outings', 'shadow_early_solo_at', 'INTEGER'],
       ['encounters', 'outing_relation', "TEXT NOT NULL DEFAULT 'random'"],
+      ['encounters', 'solo_reason', 'TEXT'],
+      ['encounters', 'story_seed_id', 'TEXT'],
+      ['encounters', 'sequel_of_encounter_id', 'TEXT'],
+      ['encounters', 'sequel_hook_id', 'TEXT'],
+      ['encounters', 'read_a_at', 'INTEGER'],
+      ['encounters', 'read_b_at', 'INTEGER'],
     ];
     for (const [table, column, type] of add) {
       const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
@@ -449,6 +488,8 @@ export class Db {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_house_code ON users(house_code) WHERE house_code IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_outings_target ON outings(status, target_mode, target_deadline_at);
       CREATE INDEX IF NOT EXISTS idx_encounters_owner_b ON encounters(owner_b_uid, status, finished_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_encounters_pet_a_done ON encounters(pet_a_id, status, finished_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_encounters_pet_b_done ON encounters(pet_b_id, status, finished_at DESC);
     `);
     const rels = this.all<{ pet_low: string; pet_high: string; type: string }>(
       `SELECT pet_low, pet_high, type FROM relationships`,

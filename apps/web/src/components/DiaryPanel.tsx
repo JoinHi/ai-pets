@@ -12,6 +12,20 @@ export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
     api.get<{ mine: EncounterBrief[] }>('/api/encounters').then((r) => setList(r.mine), (e) => setError(e.message));
   }, []);
 
+  const tripBadge = (e: EncounterBrief) => {
+    if (e.kind === 'solo') {
+      return e.npc_name
+        ? p(`街坊奇遇 · ${e.npc_name}`, `Local · ${e.npc_name}`)
+        : p('街坊奇遇', 'Local Encounter');
+    }
+    if (e.partner_name) {
+      return e.is_reunion
+        ? p(`再会 · ${e.partner_name}`, `Reunion · ${e.partner_name}`)
+        : p(`初见 · ${e.partner_name}`, `First Met · ${e.partner_name}`);
+    }
+    return p('结伴串门', 'Pair Hangout');
+  };
+
   return (
     <div className="section">
       <div className="sec-head">
@@ -36,13 +50,14 @@ export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
                 <span className="title" style={{ display: 'block' }}>
                   {e.title}
                   {!e.rated && <span className="tag coral">{p('新篇', 'New')}</span>}
-                  {e.guest_mode && <span className="tag mint">{p('敲门兜风', 'Guest Stroll')}</span>}
+                  {e.guest_mode && <span className="tag mint">{p('请客兜风', 'Guest Stroll')}</span>}
                   {!e.guest_mode && e.outing_relation === 'friend_invite' && <span className="tag">{p('好友约伴', 'Friend Hangout')}</span>}
+                  {e.has_previous_episode && <span className="tag sky">{p('续篇', 'Sequel')}</span>}
                   {e.bilingual_mode && <span className="tag lavender">{p('双语奇遇', 'Bilingual')}</span>}
                 </span>
                 <span className="excerpt clip">{e.hook}</span>
                 <span className="meta">
-                  {fmtDate(e.finished_at)} · {e.location} · {e.kind === 'pair' ? p('结伴串门', 'Pair Hangout') : p('独自探险', 'Solo Stroll')}
+                  {fmtDate(e.finished_at)} · {e.location} · {tripBadge(e)}
                 </span>
               </span>
               <Icon name="chevron" size={18} className="chev-ico" />

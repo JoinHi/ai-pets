@@ -1,11 +1,16 @@
-// 奇遇创建时给双方拍快照：宠物设定、语感演化笔记、随身物品、记忆、关系、共同回忆、本地化世界骨架和导演风格卡。
+// 奇遇创建时给双方拍快照：宠物设定、语感演化笔记、随身物品、记忆、关系、共同回忆、
+// 跨场小故事开头/续篇线索、本地化世界骨架和导演风格卡。
 // 之后所有工序都基于同一份快照，宠物主人中途改设定也不会让故事前后矛盾。
 
 import type {
-  EncounterContext, ItemBrief, Lang, LocationBrief, NpcBrief, OutingRelation, PetBrief,
+  EncounterContext, ItemBrief, Lang, LocationBrief, NpcBrief, OutingOriginChannel, OutingRelation, PetBrief,
+  SequelHookBrief, SoloReason, StorySeedBrief,
 } from '@pets/shared';
 import type { Db } from './db.ts';
 import { pickDirectorCards } from './prompts/directorCards.ts';
+import {
+  STORY_SEEDS, sequelDirectionFor, storySeedBrief, storySeedById, type StorySeedDef,
+} from './storySeeds.ts';
 import { localizedLocation, localizedNpc, SCENE_CARDS_BY_LANG } from './worldData.ts';
 
 export type TargetMode = 'invite_wait' | 'invite_paired' | 'guest';
@@ -34,6 +39,38 @@ export interface OutingRow {
   fallback_to_public: number;
   free_recall: number;
   invite_id: string | null;
+  rule_version: number;
+  origin_channel: OutingOriginChannel;
+  solo_invite_eligible: number;
+  solo_invite_rolled: number | null;
+  /** 本趟入池前该宠物最近一次本人实际出门结算的类型：none / pair / solo（旧单可能为 null）。 */
+  prev_own_kind: 'none' | 'pair' | 'solo' | null;
+  first_pool_entered_at: number | null;
+  claimed_at: number | null;
+  shadow_early_solo_at: number | null;
+}
+
+export interface SequelHookRow {
+  hook_id: string;
+  pet_id: string;
+  owner_uid: string;
+  source_encounter_id: string;
+  seed_id: string;
+  arc_step: number;
+  source_title: string;
+  source_summary: string;
+  key_detail: string;
+  next_hint: string;
+  preferred_npcs_json: string;
+  partner_pet_id: string | null;
+  partner_owner_uid: string | null;
+  partner_pet_name: string | null;
+  friend_cue: string | null;
+  remaining_trips: number;
+  status: string;
+  consumed_encounter_id: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 interface ItemRow {
@@ -60,6 +97,75 @@ function safeJsonArray(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+export function activeSequelHook(db: Db, petId: string): SequelHookRow | undefined {
+  return db.get<SequelHookRow>(
+    `SELECT * FROM pet_sequel_hooks
+     WHERE pet_id = ? AND status = 'active' AND remaining_trips > 0
+     ORDER BY created_at DESC LIMIT 1`,
+    petId,
+  );
+}
+
+/** 按本人实际出门并成功结算的场次取最近 N 个不重复的故事开头（不含被请客客串、主动召回或写作失败）。 */
+export function recentPetSeeds(db: Db, petId: string, limit = 3): string[] {
+  return db.all<{ story_seed_id: string }>(
+    `SELECT e.story_seed_id FROM outings o
+     JOIN encounters e ON e.encounter_id = o.encounter_id
+     WHERE o.pet_id = ? AND o.status = 'returned' AND e.status = 'done' AND e.story_seed_id IS NOT NULL
+     GROUP BY e.story_seed_id
+     ORDER BY MAX(COALESCE(e.finished_at, o.returned_at, o.started_at)) DESC LIMIT ?`,
+    petId, limit,
+  ).map((r) => r.story_seed_id);
+}
+
+/** 最近 N 次本人成功结算的独行街坊 ID（按最近出现去重），用于避免连撞同一位街坊。 */
+export function recentPetSoloNpcs(db: Db, petId: string, limit = 2): string[] {
+  return db.all<{ npc_id: string }>(
+    `SELECT e.npc_id FROM outings o
+     JOIN encounters e ON e.encounter_id = o.encounter_id
+     WHERE o.pet_id = ? AND o.status = 'returned' AND e.kind = 'solo' AND e.status = 'done' AND e.npc_id IS NOT NULL
+     GROUP BY e.npc_id
+     ORDER BY MAX(COALESCE(e.finished_at, o.returned_at, o.started_at)) DESC LIMIT ?`,
+    petId, limit,
+  ).map((r) => r.npc_id);
+}
+
+function toSequelBrief(
+  hook: SequelHookRow,
+  seed: StorySeedDef,
+  kind: 'pair' | 'solo',
+  lang: Lang,
+  carrierSide: 'pet_a' | 'pet_b',
+  allowFriendCue: boolean,
+): SequelHookBrief {
+  const npcs = safeJsonArray(hook.preferred_npcs_json);
+  return {
+    hook_id: hook.hook_id,
+    seed_id: hook.seed_id,
+    seed_title: seed.title[lang],
+    arc_step: hook.arc_step,
+    source_encounter_id: hook.source_encounter_id,
+    source_title: hook.source_title,
+    source_summary: hook.source_summary,
+    key_detail: hook.key_detail,
+    next_hint: hook.next_hint,
+    continuation_beat: sequelDirectionFor(seed, kind, lang),
+    carrier_side: carrierSide,
+    friend_cue: allowFriendCue ? hook.friend_cue : null,
+    preferred_npcs: npcs.length ? npcs : [...seed.preferred_npcs],
+  };
+}
+
+function pickFreshSeed(excludeA: string[], excludeB: string[] = []): StorySeedDef {
+  const both = new Set([...excludeA, ...excludeB]);
+  const poolBoth = STORY_SEEDS.filter((s) => !both.has(s.seed_id));
+  if (poolBoth.length) return pick(poolBoth, 1)[0]!;
+  const onlyA = new Set(excludeA);
+  const poolA = STORY_SEEDS.filter((s) => !onlyA.has(s.seed_id));
+  if (poolA.length) return pick(poolA, 1)[0]!;
+  return pick(STORY_SEEDS, 1)[0]!;
 }
 
 export function itemBrief(db: Db, item: ItemRow): ItemBrief {
@@ -143,14 +249,24 @@ export function guestPetBrief(db: Db, petId: string, fallbackLang: Lang): PetBri
   };
 }
 
-function locationOptions(db: Db, n: number, lang: Lang, excludeIds: string[] = []): LocationBrief[] {
+function locationOptions(
+  db: Db,
+  n: number,
+  lang: Lang,
+  excludeIds: string[] = [],
+  preferIds: readonly string[] = [],
+): LocationBrief[] {
   const rows = db.all<{ location_id: string; name: string; description: string; lore_json: string }>(
     `SELECT location_id, name, description, lore_json FROM locations`,
   );
   const excluded = new Set(excludeIds);
   const fresh = rows.filter((r) => !excluded.has(r.location_id));
   const pool = fresh.length >= n ? fresh : rows;
-  return pick(pool, n).map((r) => {
+  const preferSet = new Set(preferIds);
+  const preferred = pick(pool.filter((r) => preferSet.has(r.location_id)), Math.min(2, n));
+  const preferredIds = new Set(preferred.map((r) => r.location_id));
+  const rest = pick(pool.filter((r) => !preferredIds.has(r.location_id)), Math.max(0, n - preferred.length));
+  return [...preferred, ...rest].slice(0, n).map((r) => {
     const loc = localizedLocation(r.location_id, lang, { name: r.name, description: r.description });
     return {
       location_id: r.location_id,
@@ -187,17 +303,77 @@ export function relationshipKey(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
 }
 
+function shouldTriggerSequel(rate: number, guaranteed: boolean): boolean {
+  if (rate <= 0) return false;
+  if (guaranteed || rate >= 1) return true;
+  return Math.random() < rate;
+}
+
+function selectPairStory(
+  db: Db,
+  petAId: string,
+  petBId: string,
+  lang: Lang,
+  opts: { guestMode: boolean; relation: OutingRelation; sequelTriggerRate: number },
+): { storySeed: StorySeedBrief; sequelHook: SequelHookBrief | null; preferLocations: readonly string[] } {
+  const hookA = activeSequelHook(db, petAId);
+  // 请客兜风绝不读写被请客方（pet_b）的私人短篇线索
+  const hookB = opts.guestMode ? undefined : activeSequelHook(db, petBId);
+
+  let chosen: { hook: SequelHookRow; side: 'pet_a' | 'pet_b'; samePartner: boolean } | null = null;
+  if (hookA && hookB) {
+    const aMatchesB = hookA.partner_pet_id === petBId;
+    const bMatchesA = hookB.partner_pet_id === petAId;
+    if (aMatchesB && !bMatchesA) {
+      chosen = { hook: hookA, side: 'pet_a', samePartner: true };
+    } else if (bMatchesA && !aMatchesB) {
+      chosen = { hook: hookB, side: 'pet_b', samePartner: true };
+    } else if (hookA.created_at <= hookB.created_at) {
+      chosen = { hook: hookA, side: 'pet_a', samePartner: aMatchesB };
+    } else {
+      chosen = { hook: hookB, side: 'pet_b', samePartner: bMatchesA };
+    }
+  } else if (hookA) {
+    chosen = { hook: hookA, side: 'pet_a', samePartner: hookA.partner_pet_id === petBId };
+  } else if (hookB) {
+    chosen = { hook: hookB, side: 'pet_b', samePartner: hookB.partner_pet_id === petAId };
+  }
+
+  // 好友明确再约原伙伴（如点击「约它续上」）必触发；其余按 sequelTriggerRate 在 3 趟窗口内自然撞见
+  const guaranteed = Boolean(chosen && chosen.samePartner && opts.relation === 'friend_invite' && !opts.guestMode);
+  if (chosen && shouldTriggerSequel(opts.sequelTriggerRate, guaranteed)) {
+    const seed = storySeedById(chosen.hook.seed_id) ?? STORY_SEEDS[0]!;
+    // 只有再次遇到原好友时才传入 friend_cue，绝不向第三只宠物泄密
+    const allowFriendCue = chosen.samePartner && !opts.guestMode;
+    return {
+      storySeed: storySeedBrief(seed, 'pair', lang),
+      sequelHook: toSequelBrief(chosen.hook, seed, 'pair', lang, chosen.side, allowFriendCue),
+      preferLocations: seed.preferred_locations,
+    };
+  }
+
+  const recentA = [...recentPetSeeds(db, petAId, 3), ...(hookA ? [hookA.seed_id] : [])];
+  const recentB = opts.guestMode ? [] : [...recentPetSeeds(db, petBId, 3), ...(hookB ? [hookB.seed_id] : [])];
+  const seed = pickFreshSeed(recentA, recentB);
+  return {
+    storySeed: storySeedBrief(seed, 'pair', lang),
+    sequelHook: null,
+    preferLocations: seed.preferred_locations,
+  };
+}
+
 export function buildPairContext(
   db: Db,
   outA: OutingRow,
   outB: OutingRow,
   outlineCandidates = 2,
-  opts: { relation?: OutingRelation; inviteNote?: string | null } = {},
+  opts: { relation?: OutingRelation; inviteNote?: string | null; sequelTriggerRate?: number } = {},
 ): EncounterContext {
   const langA: Lang = outA.lang === 'en' ? 'en' : 'zh';
   const langB: Lang = outB.lang === 'en' ? 'en' : 'zh';
   const lang: Lang = langA;
   const bilingualMode = langA !== langB;
+  const relation = opts.relation ?? 'random';
   const petA = petBrief(db, 'pet_a', outA);
   const petB = petBrief(db, 'pet_b', outB);
   const canTrade = petA.items.length > 0 && petB.items.length > 0;
@@ -208,19 +384,27 @@ export function buildPairContext(
   );
   const history = recentPairHistory(db, outA.pet_id, outB.pet_id);
   const reunion = Boolean(rel && rel.encounter_count >= 1);
+  const { storySeed, sequelHook, preferLocations } = selectPairStory(db, outA.pet_id, outB.pet_id, lang, {
+    guestMode: false,
+    relation,
+    sequelTriggerRate: opts.sequelTriggerRate ?? 0.5,
+  });
 
   return {
     kind: 'pair',
     lang,
     bilingual_mode: bilingualMode,
-    outing_relation: opts.relation ?? 'random',
+    outing_relation: relation,
+    solo_reason: null,
     guest_mode: false,
     invite_note: opts.inviteNote ?? null,
     shared_history: history.shared,
+    story_seed: storySeed,
+    sequel_hook: sequelHook,
     pet_a: petA,
     pet_b: petB,
     npc: null,
-    location_options: locationOptions(db, 3, lang, history.locations),
+    location_options: locationOptions(db, 3, lang, history.locations, preferLocations),
     scene_card_suggestions: pick(SCENE_CARDS_BY_LANG[lang], 4),
     director_cards: pickDirectorCards(lang, langA, langB, outlineCandidates, { canTrade, reunion }),
     relationship: rel ? { ...rel } : null,
@@ -230,12 +414,13 @@ export function buildPairContext(
   };
 }
 
-/** 敲门请客兜风（离线客串）上下文：A 请客拉好友 B 的宠物逛街，不换真实物品。 */
+/** 敲门请客兜风（离线客串）上下文：A 请客拉好友 B 的宠物逛街，不换真实物品，不读写 B 的私人续篇线索。 */
 export function buildGuestPairContext(
   db: Db,
   outA: OutingRow,
   targetPetId: string,
   outlineCandidates = 2,
+  opts: { sequelTriggerRate?: number } = {},
 ): EncounterContext {
   const langA: Lang = outA.lang === 'en' ? 'en' : 'zh';
   const petA = petBrief(db, 'pet_a', outA);
@@ -249,19 +434,27 @@ export function buildGuestPairContext(
   );
   const history = recentPairHistory(db, outA.pet_id, targetPetId);
   const reunion = Boolean(rel && rel.encounter_count >= 1);
+  const { storySeed, sequelHook, preferLocations } = selectPairStory(db, outA.pet_id, targetPetId, lang, {
+    guestMode: true,
+    relation: 'friend_guest',
+    sequelTriggerRate: opts.sequelTriggerRate ?? 0.5,
+  });
 
   return {
     kind: 'pair',
     lang,
     bilingual_mode: bilingualMode,
     outing_relation: 'friend_guest',
+    solo_reason: null,
     guest_mode: true,
     invite_note: null,
     shared_history: history.shared,
+    story_seed: storySeed,
+    sequel_hook: sequelHook,
     pet_a: petA,
     pet_b: petB,
     npc: null,
-    location_options: locationOptions(db, 3, lang, history.locations),
+    location_options: locationOptions(db, 3, lang, history.locations, preferLocations),
     scene_card_suggestions: pick(SCENE_CARDS_BY_LANG[lang], 4),
     director_cards: pickDirectorCards(lang, langA, petB.lang, outlineCandidates, { canTrade: false, reunion }),
     relationship: rel ? { ...rel } : null,
@@ -276,10 +469,55 @@ export function buildSoloContext(
   outA: OutingRow,
   wildItemAllowed: boolean,
   outlineCandidates = 2,
+  opts: { soloReason?: SoloReason; sequelTriggerRate?: number } = {},
 ): EncounterContext {
   const lang: Lang = outA.lang === 'en' ? 'en' : 'zh';
-  const rawNpc = db.get<NpcBrief>(`SELECT npc_id, name, persona FROM npcs ORDER BY RANDOM() LIMIT 1`) ?? null;
-  const npc = rawNpc ? localizedNpc(rawNpc.npc_id, lang, rawNpc) : null;
+  const allNpcs = db.all<NpcBrief>(`SELECT npc_id, name, persona FROM npcs`);
+  const npcMap = new Map(allNpcs.map((n) => [n.npc_id, n]));
+  const recentNpcSet = new Set(recentPetSoloNpcs(db, outA.pet_id, 2));
+  const hook = activeSequelHook(db, outA.pet_id);
+  const sequelTriggerRate = opts.sequelTriggerRate ?? 0.5;
+
+  let seed: StorySeedDef;
+  let sequelHook: SequelHookBrief | null = null;
+  let chosenNpcRow: NpcBrief | null = null;
+
+  if (hook && shouldTriggerSequel(sequelTriggerRate, false)) {
+    seed = storySeedById(hook.seed_id) ?? STORY_SEEDS[0]!;
+    // 独行续篇允许回访原线索关联街坊（不受最近 2 次独行街坊去重限制），绝不带入好友私密暗号
+    sequelHook = toSequelBrief(hook, seed, 'solo', lang, 'pet_a', false);
+    const preferredRows = sequelHook.preferred_npcs
+      .map((id) => npcMap.get(id))
+      .filter((r): r is NpcBrief => Boolean(r));
+    if (preferredRows.length) {
+      const freshPreferred = preferredRows.filter((r) => !recentNpcSet.has(r.npc_id));
+      chosenNpcRow = pick(freshPreferred.length ? freshPreferred : preferredRows, 1)[0]!;
+    }
+  } else {
+    const recentSeedSet = new Set([...recentPetSeeds(db, outA.pet_id, 3), ...(hook ? [hook.seed_id] : [])]);
+    const freshSeeds = STORY_SEEDS.filter((s) => !recentSeedSet.has(s.seed_id));
+    const freshSeedAndNpc = freshSeeds.filter((s) =>
+      s.preferred_npcs.some((id) => npcMap.has(id) && !recentNpcSet.has(id)),
+    );
+    if (freshSeedAndNpc.length) {
+      seed = pick(freshSeedAndNpc, 1)[0]!;
+      const candidates = seed.preferred_npcs
+        .map((id) => npcMap.get(id))
+        .filter((r): r is NpcBrief => r !== undefined && !recentNpcSet.has(r.npc_id));
+      chosenNpcRow = pick(candidates, 1)[0] ?? null;
+    } else {
+      seed = pick(freshSeeds.length ? freshSeeds : STORY_SEEDS, 1)[0]!;
+    }
+  }
+
+  if (!chosenNpcRow && allNpcs.length) {
+    const freshNpcs = allNpcs.filter((n) => !recentNpcSet.has(n.npc_id));
+    chosenNpcRow = pick(freshNpcs.length ? freshNpcs : allNpcs, 1)[0] ?? null;
+  }
+
+  const npc = chosenNpcRow ? localizedNpc(chosenNpcRow.npc_id, lang, chosenNpcRow) : null;
+  const storySeed = storySeedBrief(seed, 'solo', lang);
+
   const finds = db.all<ItemRow>(
     `SELECT item_id, name, description, wish_text FROM items WHERE status = 'drift_pool' ORDER BY RANDOM() LIMIT 3`,
   ).map((i) => itemBrief(db, i));
@@ -292,13 +530,16 @@ export function buildSoloContext(
     lang,
     bilingual_mode: false,
     outing_relation: 'random',
+    solo_reason: opts.soloReason ?? (outA.mode === 'solo' ? 'legacy_solo' : 'pair_timeout'),
     guest_mode: false,
     invite_note: null,
     shared_history: [],
+    story_seed: storySeed,
+    sequel_hook: sequelHook,
     pet_a: petBrief(db, 'pet_a', outA),
     pet_b: null,
     npc,
-    location_options: locationOptions(db, 3, lang),
+    location_options: locationOptions(db, 3, lang, [], seed.preferred_locations),
     scene_card_suggestions: pick(SCENE_CARDS_BY_LANG[lang], 4),
     director_cards: pickDirectorCards(lang, lang, null, outlineCandidates, { canTrade: false, reunion: false }),
     relationship: null,

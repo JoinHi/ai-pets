@@ -3,6 +3,8 @@ import { z } from 'zod';
 
 export const modes = z.enum(['closed', 'invite', 'limited', 'waitlist', 'open']);
 export type Mode = z.infer<typeof modes>;
+export const outingRulesModes = z.enum(['v2', 'shadow', 'legacy']);
+export type OutingRulesMode = z.infer<typeof outingRulesModes>;
 export const cap = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().max(10_000_000));
 
 export interface Config {
@@ -11,8 +13,18 @@ export interface Config {
   dataDir: string;
   /** 宠物最短流浪时长：故事再快写完，也要在外面待满这么久才回家（测试期默认 0，正式上线可设 MIN_WANDER_SEC=14400）。 */
   minWanderSec: number;
-  /** 结伴出门超过这么久还没配上对，转为独行奇遇。 */
+  /** 随缘结伴超过这么久仍落单，转为街坊独行奇遇（v2 试行默认 1800 秒 = 30 分钟；legacy/shadow 默认沿用旧版 43200 秒 = 12 小时）。 */
   pairTimeoutSec: number;
+  /** 上一趟刚独行过的宠物，多留一段时间找伴（试行默认 2700 秒 = 45 分钟）。 */
+  consecutiveSoloTimeoutSec: number;
+  /** 首次入池抽中街坊邀约时，落单满这么久即可提前触发街坊独行（试行默认 600 秒 = 10 分钟）。 */
+  soloInviteWaitSec: number;
+  /** 随缘出门首次入池时抽中街坊独行邀约的概率（试行默认 0.08 = 8%）。 */
+  soloInviteRate: number;
+  /** 携带活跃续篇线索时，单趟普通出门触发续篇的概率（默认 0.5，3 趟内约 87.5% 接上；好友再约原伙伴必触发）。 */
+  sequelTriggerRate: number;
+  /** 随缘独行新规则开关：v2 启用新规则；shadow 沿用旧门槛并暗跑记录抽签与本会触发时间；legacy 退回旧版。 */
+  outingRulesMode: OutingRulesMode;
   /** 双向约伴纸条默认等待好友应约的时长（秒，默认 6 小时）。 */
   friendWaitSec: number;
   /** 出门后一直没写手动笔，或故事停在半路没人接，超过这么久就自动回家并退干粮（应大于 pairTimeoutSec）。 */
@@ -74,12 +86,26 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   const turnSecret = env.TURNSTILE_SECRET?.trim();
   if (env.INVITE_CODE) throw new Error('已停用共享 INVITE_CODE，请移除该配置，改由 admissions.ts 签发一次性邀请码');
   if (!!id !== !!secret || !!siteKey !== !!turnSecret) throw new Error('登录或人机验证配置不完整');
+  const outingRulesMode = overrides.outingRulesMode ?? outingRulesModes.parse(env.OUTING_RULES_MODE ?? 'v2');
+  const defaultPairTimeout = outingRulesMode === 'v2' ? 1800 : 12 * 3600;
+  const pairTimeoutSec = overrides.pairTimeoutSec ?? num('PAIR_TIMEOUT_SEC', defaultPairTimeout);
+  const proportionalInviteWait = pairTimeoutSec <= 0 ? 0 : Math.min(pairTimeoutSec, Math.max(1, Math.round(pairTimeoutSec / 3)));
+  const derivedInviteWait = outingRulesMode === 'v2' ? proportionalInviteWait : Math.min(600, proportionalInviteWait);
+  const derivedConsecutiveTimeout = pairTimeoutSec <= 0 ? 0 : Math.max(pairTimeoutSec, Math.round(pairTimeoutSec * 1.5));
+  const soloInviteRate = Math.max(0, Math.min(1, overrides.soloInviteRate ?? num('SOLO_INVITE_RATE', 0.08)));
+  const sequelTriggerRate = Math.max(0, Math.min(1, overrides.sequelTriggerRate ?? num('SEQUEL_TRIGGER_RATE', 0.5)));
+
   const base: Config = {
     port: num('PORT', 8787),
     host: process.env.HOST ?? '127.0.0.1',
     dataDir: path.resolve(process.env.DATA_DIR ?? path.join(root, 'data')),
     minWanderSec: num('MIN_WANDER_SEC', 0),
-    pairTimeoutSec: num('PAIR_TIMEOUT_SEC', 12 * 3600),
+    pairTimeoutSec,
+    consecutiveSoloTimeoutSec: num('CONSECUTIVE_SOLO_TIMEOUT_SEC', derivedConsecutiveTimeout),
+    soloInviteWaitSec: num('SOLO_INVITE_WAIT_SEC', derivedInviteWait),
+    soloInviteRate,
+    sequelTriggerRate,
+    outingRulesMode,
     friendWaitSec: num('FRIEND_WAIT_SEC', 6 * 3600),
     outingTimeoutSec: num('OUTING_TIMEOUT_SEC', 24 * 3600),
     crossLangWaitSec: num('CROSS_LANG_WAIT_SEC', 120),
@@ -111,6 +137,8 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     webDistDir: path.join(root, 'apps/web/dist'),
   };
   const config = { ...base, ...overrides };
+  config.soloInviteRate = Math.max(0, Math.min(1, config.soloInviteRate));
+  config.sequelTriggerRate = Math.max(0, Math.min(1, config.sequelTriggerRate));
   const url = new URL(config.publicOrigin);
   if (url.origin !== config.publicOrigin || (url.protocol !== 'https:' &&
       !(dev && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) {

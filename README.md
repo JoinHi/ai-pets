@@ -130,7 +130,12 @@ npm start
 | `PORT` / `HOST` | 8787 / 127.0.0.1 | 监听地址 |
 | `DATA_DIR` | `./data` | 数据库和上传文件 |
 | `MIN_WANDER_SEC` | 0 | 最短流浪时长（秒；测试期默认 0，写完立刻回家，正式上线可设 14400） |
-| `PAIR_TIMEOUT_SEC` | 43200 | 结伴出门多久没配上就转为独行奇遇 |
+| `OUTING_RULES_MODE` | `v2` | 随缘独行规则开关：`v2` 启用新规则；`shadow` 沿用旧门槛并暗跑记录提前独行；`legacy` 退回旧版行为 |
+| `PAIR_TIMEOUT_SEC` | `1800`（v2）/ `43200`（shadow、legacy） | 随缘出门落单多久后转为街坊独行（秒） |
+| `CONSECUTIVE_SOLO_TIMEOUT_SEC` | `2700`（按 `PAIR_TIMEOUT_SEC` 推算） | 上一趟刚独行过的宠物连独行保护时长（秒） |
+| `SOLO_INVITE_WAIT_SEC` | `600`（按 `PAIR_TIMEOUT_SEC` 推算） | 抽中街坊邀约时，落单满多久可提前触发街坊独行（秒） |
+| `SOLO_INVITE_RATE` | `0.08` | 随缘单首次入池抽中街坊邀约的概率（0–1） |
+| `SEQUEL_TRIGGER_RATE` | `0.5` | 携带活跃续篇线索时，单趟普通出门触发续篇的概率（0–1；好友再约原伙伴必触发） |
 | `FRIEND_WAIT_SEC` | 21600 | 约伴纸条等好友应约的时长，到期后转去公海或退粮回家。应小于 `OUTING_TIMEOUT_SEC` |
 | `OUTING_TIMEOUT_SEC` | 86400 | 一直没写手动笔，或故事停在半路没人接，超过这么久就自动回家并退干粮。应大于 `PAIR_TIMEOUT_SEC` |
 | `OFFICIAL_WORKER_TOKEN` | 无 | 启用官方保底 Worker |

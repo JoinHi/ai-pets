@@ -26,6 +26,25 @@ interface EncounterCompanion {
   relationship: { type: string; encounter_count: number } | null;
 }
 
+interface PreviousEpisode {
+  encounter_id: string;
+  title: string;
+  seed_id: string | null;
+  seed_title: string | null;
+  key_detail: string | null;
+}
+
+interface SequelOffer {
+  hook_id: string;
+  seed_id: string;
+  seed_title: string;
+  key_detail: string;
+  next_hint: string;
+  friend_cue: string | null;
+  active: boolean;
+  remaining_trips: number;
+}
+
 interface EncounterView {
   encounter_id: string;
   kind: 'pair' | 'solo';
@@ -33,6 +52,8 @@ interface EncounterView {
   bilingual_mode?: boolean;
   outing_relation?: OutingRelation;
   guest_mode?: boolean;
+  is_reunion?: boolean;
+  partner_name?: string | null;
   title: string;
   scene_card: string;
   location: { name: string; background: string };
@@ -52,6 +73,8 @@ interface EncounterView {
   review: { scores: Record<string, number>; notes: string };
   viewer: { role: 'owner' | 'preview'; side: Side | null; rating: string | null };
   companion?: EncounterCompanion | null;
+  previous_episode?: PreviousEpisode | null;
+  sequel_offer?: SequelOffer | null;
   icons: Record<string, string | null>;
   item_names: Record<string, string>;
 }
@@ -59,14 +82,16 @@ interface EncounterView {
 export function EncounterModal({
   encounterId,
   onClose,
+  onOpenEncounter,
   onVisitRoom,
   onPlanOutingWith,
   notify,
 }: {
   encounterId: string;
   onClose: () => void;
+  onOpenEncounter?: (id: string) => void;
   onVisitRoom?: (uid: string) => void;
-  onPlanOutingWith?: (uid: string) => void;
+  onPlanOutingWith?: (uid: string, presetNote?: string | null) => void;
   notify?: (m: string) => void;
 }) {
   const { lang, p } = useI18n();
@@ -180,10 +205,22 @@ export function EncounterModal({
     </div>
   );
 
+  const tripTagLabel = enc
+    ? enc.kind === 'solo'
+      ? (enc.npc?.name ? p(`街坊奇遇 · ${enc.npc.name}`, `Local · ${enc.npc.name}`) : p('街坊奇遇', 'Local Encounter'))
+      : (() => {
+          const otherPetName = enc.partner_name ?? (mySide === 'pet_a' ? enc.pets.pet_b?.name : enc.pets.pet_a.name);
+          if (!otherPetName) return p('结伴串门', 'Pair Hangout');
+          return enc.is_reunion
+            ? p(`再会 · ${otherPetName}`, `Reunion · ${otherPetName}`)
+            : p(`初见 · ${otherPetName}`, `First Met · ${otherPetName}`);
+        })()
+    : null;
+
   return (
     <Modal
       title={enc?.title ?? p('正在翻开奇遇手账……', 'Opening adventure journal...')}
-      sub={enc && `${enc.location.name} · ${enc.scene_card}`}
+      sub={enc && `${enc.location.name} · ${tripTagLabel ?? enc.scene_card}`}
       icon="book"
       iconTone="sky"
       wide
@@ -194,6 +231,17 @@ export function EncounterModal({
       {error && <p className="err">{error}</p>}
       {enc && (
         <>
+          <div className="enc-meta-tags">
+            {tripTagLabel && (
+              <span className={enc.kind === 'solo' ? 'tag sky' : 'tag'} style={{ marginLeft: 0 }}>
+                {tripTagLabel}
+              </span>
+            )}
+            {enc.guest_mode && <span className="tag mint" style={{ marginLeft: 0 }}>{p('请客兜风', 'Guest Stroll')}</span>}
+            {!enc.guest_mode && enc.outing_relation === 'friend_invite' && <span className="tag" style={{ marginLeft: 0 }}>{p('好友约伴', 'Planned Hangout')}</span>}
+            {enc.previous_episode && <span className="tag sky" style={{ marginLeft: 0 }}>{p('续篇', 'Sequel')}</span>}
+            {enc.bilingual_mode && <span className="tag lavender" style={{ marginLeft: 0 }}>{p('中英双语罗生门', 'Bilingual Rashomon')}</span>}
+          </div>
           {enc.viewer.role === 'preview' && (
             <p className="hint" style={{ marginBottom: 12 }}>
               <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>{p('写手抢先看', 'Writer Preview')}</span>
@@ -202,19 +250,11 @@ export function EncounterModal({
           )}
           {enc.guest_mode && (
             <p className="hint" style={{ marginBottom: 12 }}>
-              <span className="tag mint" style={{ marginLeft: 0, marginRight: 6 }}>{p('好友敲门请客兜风', 'Friend Guest Stroll')}</span>
               {p('这场奇遇由好友全额请客敲门发起，不交换真实物品，双方宠物照样闹出满篇好戏！', 'Sponsored as a spontaneous door-knock hangout—no real item swaps, pure story chaos!')}
-            </p>
-          )}
-          {!enc.guest_mode && enc.outing_relation === 'friend_invite' && (
-            <p className="hint" style={{ marginBottom: 12 }}>
-              <span className="tag" style={{ marginLeft: 0, marginRight: 6 }}>{p('好友双向约伴', 'Planned Friend Hangout')}</span>
-              {p('两只街坊好友按约伴纸条碰头出发的专属奇遇。', 'A planned hangout between two neighborhood friends.')}
             </p>
           )}
           {enc.bilingual_mode && (
             <p className="hint" style={{ marginBottom: 12 }}>
-              <span className="tag sky" style={{ marginLeft: 0, marginRight: 6 }}>{p('中英双语罗生门', 'Bilingual Rashomon')}</span>
               {p('两只来自中/英文小家的宠物半猜半比划地撞出这场奇遇，各自用母语写下了完全不同的版本！', 'Two pets from Chinese & English cottages muddled through with gestures and guesswork—and each wrote their own native-language diary!')}
             </p>
           )}
@@ -368,11 +408,58 @@ export function EncounterModal({
                   <span className="tag">{p('已发结缘申请', 'Request Sent')}</span>
                 )}
                 {enc.companion.friendship === 'friends' && onPlanOutingWith && (
-                  <button type="button" className="btn small" onClick={() => { onClose(); onPlanOutingWith(enc.companion!.uid); }}>
-                    <Icon name="door" size={14} /> {p('再约出门', 'Hang Out Again')}
-                  </button>
+                  enc.sequel_offer?.friend_cue ? (
+                    <button
+                      type="button"
+                      className="btn mint small"
+                      onClick={() => { onClose(); onPlanOutingWith(enc.companion!.uid, enc.sequel_offer!.friend_cue); }}
+                    >
+                      <Icon name="sparkle" size={14} /> {p('约它续上', 'Invite to Continue')}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn small" onClick={() => { onClose(); onPlanOutingWith(enc.companion!.uid); }}>
+                      <Icon name="door" size={14} /> {p('再约出门', 'Hang Out Again')}
+                    </button>
+                  )
                 )}
               </div>
+            </div>
+          )}
+
+          {enc.viewer.role === 'owner' && (enc.previous_episode || enc.sequel_offer) && (layer === 'show' || layer === 'diary') && (
+            <div className="sequel-card">
+              {enc.previous_episode && (
+                <div className="sequel-row">
+                  <div className="sequel-copy">
+                    <span className="sequel-label">{p('上回那件事', 'Previously on Old Street')}</span>
+                    <div className="sequel-title">《{enc.previous_episode.title}》</div>
+                    {enc.previous_episode.key_detail && (
+                      <div className="hint">{enc.previous_episode.key_detail}</div>
+                    )}
+                  </div>
+                  {onOpenEncounter && (
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      onClick={() => { setLayer('show'); onOpenEncounter(enc.previous_episode!.encounter_id); }}
+                    >
+                      {p('翻看前情 →', 'Read Earlier →')}
+                    </button>
+                  )}
+                </div>
+              )}
+              {enc.sequel_offer && (
+                <div className="sequel-row">
+                  <div className="sequel-copy">
+                    <span className="sequel-label">
+                      {enc.sequel_offer.active
+                        ? p(`下回线索 · 接下来 ${enc.sequel_offer.remaining_trips} 趟内可能撞见后续`, `Next Thread · May echo within ${enc.sequel_offer.remaining_trips} trips`)
+                        : p('曾留下的线索', 'Story Thread Left Behind')}
+                    </span>
+                    <div className="hint">{enc.sequel_offer.next_hint}</div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>

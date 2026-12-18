@@ -87,6 +87,23 @@ function encounterMaterial(e: EncounterContext) {
   if (e.npc) m.npc = { 代号: 'npc', 名字: e.npc.name, 人物画像: e.npc.persona };
   if (e.invite_note) m.约伴小纸条 = e.invite_note;
   if (e.shared_history?.length) m.共同过往奇遇 = e.shared_history;
+  if (e.story_seed) {
+    m.小镇故事开头 = {
+      主题: e.story_seed.title,
+      起手画面灵感: e.story_seed.premise,
+      随身或街角细节: e.story_seed.detail,
+    };
+  }
+  if (e.sequel_hook) {
+    m.前情续篇线索 = {
+      携带方: e.sequel_hook.carrier_side,
+      上回标题: e.sequel_hook.source_title,
+      亲历细节: e.sequel_hook.key_detail,
+      上回留下的念头: e.sequel_hook.next_hint,
+      建议接续方向: e.sequel_hook.continuation_beat,
+      ...(e.sequel_hook.friend_cue ? { 好友间下回暗号: e.sequel_hook.friend_cue } : {}),
+    };
+  }
   if (e.relationship) {
     const label = RELATION_LABELS.zh[e.relationship.type as keyof typeof RELATION_LABELS.zh] ?? e.relationship.type;
     m.两者关系史 = {
@@ -167,9 +184,11 @@ ${e.guest_mode ? `【好友敲门请客兜风开场】
 pet_a 专门跑去敲响好友 pet_b 的小屋门，硬把原本在家打盹的 pet_b 拽出来逛老街！写好“不请自来的热情 vs 被临时拉出门的嘴硬嫌弃”的反差感。` : ''}
 ${e.invite_note ? `【约伴小纸条暗号】发起方留了张纸条，内容见素材里的「约伴小纸条」，可自然化作开场梗或被宠物离谱曲解。` : ''}
 ${e.shared_history?.length ? `【老友重逢防重复】两只宠物之前已经共同经历过奇遇，必须从素材里的「共同过往奇遇」或关系史里自然回调至少一处，但走一条全新的冲突与笑点路线，绝不照抄旧套路！` : ''}
+${e.sequel_hook ? `【跨场短篇续篇接力】素材里的「前情续篇线索」是 ${e.sequel_hook.carrier_side} 亲历过的真实前情！请把这段细节自然拧进本场主线（若同时存在「共同过往奇遇」，请合并拧成一条线，不要硬塞两段互不相干的回忆）。只回调素材明确写明的亲历细节，绝不凭空编造它没见过的戏；故事里的饼干/烤红薯/纸板等临时小道具只活在剧情里，不动真实背包。` : e.story_seed ? `【本场铃铛镇小开头灵感】参考素材里的「小镇故事开头」（${e.story_seed.title}），把它当作活络的起手画面与随身细节，欢迎让宠物的脾气和主人临行叮嘱把走向彻底带偏！本篇必须当场有笑点、有收尾，绝不逼着玩家集齐三集才看懂；临时小道具只活在剧情与日记里，不动真实背包。` : ''}
 
 具体字段要求：
 - title：像街坊八卦小报或绘本标题一样的奇遇名，有画面感、带反差萌，10 到 24 字。
+- live_hook：大纲定稿后在「在路上」页透给主人的一句轻描淡写现场剪影（16 到 46 字，与本场剧本完全一致，不剧透结局；例如“铁皮雨棚底下，干燥的那块砖边上多出了一双湿漉漉的小脚印。”）。
 - acts：3 到 4 幕（独行也可 2 到 4 幕）。每幕 \`beat\` 用 90 到 220 字写透：具体发生了什么小动作/物件细节、谁在嘴硬、伏笔怎么埋/怎么收、留下什么钩子。
 - conflict：这次相遇最带劲的错位摩擦（必须扣住至少一方的秘密执念、性格或口癖）。
 - twist：必填对象，包含 \`setup\`、\`misdirection\`、\`payoff\`、\`warm_beat\`，每项写具体，严禁空泛套话。
@@ -186,7 +205,7 @@ ${e.shared_history?.length ? `【老友重逢防重复】两只宠物之前已�
 - sightings：宠物瞥见但没换走的对方随身物品（可选，最多 2 条，若对方没带物品则填 []）。
 
 输出 JSON 示例结构：
-{"title":"……","location_id":"……","scene_card":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","pet_b":"……"},"callbacks":["……"],"tip_response":{"pet_a":"……","pet_b":"……"},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"……"' : 'null'},"b_gives_item_id":${canTrade ? '"……"' : 'null'},"reason":"……"},"sightings":[]}`
+{"title":"……","location_id":"……","scene_card":"……","live_hook":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","pet_b":"……"},"callbacks":["……"],"tip_response":{"pet_a":"……","pet_b":"……"},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"……"' : 'null'},"b_gives_item_id":${canTrade ? '"……"' : 'null'},"reason":"……"},"sightings":[]}`
     : `- find：独行宠物可能带回一件东西（以下二选一，也可都不带）：
   1. 从“路边漂流物品”里捡一件，item_id 原样照抄。
   2. ${e.wild_item_allowed ? '由 NPC 送一件充满怪趣的野生物品，填 wild_item.name（不超过 12 字，别起太生硬）和 wild_item.description（40 到 140 字，有来历和怪细节）。' : '（今日野生物品名额已发完，wild_item 必须填 null）'}
@@ -196,7 +215,7 @@ ${e.shared_history?.length ? `【老友重逢防重复】两只宠物之前已�
 ${material(e.finds.length ? e.finds.map(itemMaterial) : '（今天路边空空的，什么也没飘来）')}
 
 输出 JSON 示例结构：
-{"title":"……","location_id":"……","scene_card":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","npc":"……"},"callbacks":[],"tip_response":{"pet_a":"……"},"find":{"item_id":null,"wild_item":{"name":"……","description":"……"},"reason":"……"}}`;
+{"title":"……","location_id":"……","scene_card":"……","live_hook":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","npc":"……"},"callbacks":[],"tip_response":{"pet_a":"……"},"find":{"item_id":null,"wild_item":{"name":"……","description":"……"},"reason":"……"}}`;
 
   return [
     { role: 'system', content: system },
@@ -584,6 +603,17 @@ function buildMemory(ctx: StageContext): ChatMessage[] {
 2. **语感演化（\`voice_evolution\`，方案三特色）**：提炼 1 条这只宠物经过今天之后**悄悄长出来的新小习惯、新偏见或口头禅微调**（例如“一闻到烤红薯味就会下意识回头看雨棚”“提到粉笔就爱莫名其妙挺起胸膛”）。下次出门时它会带着这条新毛病，越养越像活生生的小家伙！
 3. **跨语注意**：若开启双语罗生门，\`pet_a\` 的记忆和 \`voice_evolution\` 请用 ${e.pet_a.lang === 'en' ? '地道英文' : '地道中文'} 写${pair && e.pet_b ? `，\`pet_b\` 的记忆和 \`voice_evolution\` 请用 ${e.pet_b.lang === 'en' ? '地道英文' : '地道中文'} 写` : ''}。`;
 
+  const wrapUp = Boolean(e.sequel_hook && e.sequel_hook.arc_step >= 2);
+  const needBilingualClue = pair && !e.guest_mode && Boolean(e.bilingual_mode && e.pet_b && e.pet_b.lang !== e.pet_a.lang);
+  const clueLangA = e.pet_a.lang === 'en' ? '地道英文' : '地道中文';
+  const clueLangB = e.pet_b?.lang === 'en' ? '地道英文' : '地道中文';
+  const sequelReq = wrapUp
+    ? '- sequel_clue：本场已是短篇续篇的最终收口，请直接填 null。'
+    : `- sequel_clue（可选，默认可填 null）：只有本场确实留下了一个适合未来 3 趟出门再接上的具体生活小细节时才填写（用${clueLangA}），格式 {"key_detail":"本场亲历的关键细节（不超过 60 字，绝不泄露私密约伴纸条）","next_hint":"下回在哪儿可能接着闹出续篇（不超过 60 字）"${pair && !e.guest_mode ? ',"friend_cue":"留给同行伙伴的一句轻巧下回暗号（不超过 40 字，或 null）"' : ''}}；若本场已是完整收尾请直接填 null。${needBilingualClue ? `\n- sequel_clue_b（双语局同步）：若填写了 sequel_clue，请同时给 pet_b 写一份结构相同、用${clueLangB}表达的 sequel_clue_b；若 sequel_clue 为 null 则一并填 null。` : ''}`;
+  const sequelSample = wrapUp
+    ? ',"sequel_clue":null'
+    : `,"sequel_clue":{"key_detail":"……","next_hint":"……"${pair && !e.guest_mode ? ',"friend_cue":"……"' : ''}}${needBilingualClue ? `,"sequel_clue_b":{"key_detail":"...","next_hint":"...","friend_cue":"..."}` : ''}`;
+
   const user = `任务：整理本次奇遇的宠物长期记忆、语感演化笔记与关系变动建议。
 
 ${material(encounterMaterial(e))}
@@ -599,9 +629,10 @@ ${JSON.stringify(ctx.diaries, null, 2)}
   - type 只能取 event（发生了啥）、object（对某角色或物品的看法，about 填对象名）、self（对自己的新发现）。
 - voice_evolution：${pair ? 'pet_a 和 pet_b 各' : 'pet_a'} 1 条（最多 2 条）从本场长出来的新小习惯/偏见，中文不超过 50 字（英文不超过 120 字符）。
 ${pair ? `- relationship_suggestion：结合这次经历后的关系。type 必须从以下规范键名里选一个：${relMap}（JSON 里直接填英文键名，例如 "frenemy"）；intimacy_delta 和 tension_delta 取 -3 到 3 的整数。` : '- 独行奇遇不需要 relationship_suggestion。'}
+${sequelReq}
 
-输出 JSON 格式：
-{"memories":{"pet_a":[{"type":"object","about":"……","text":"……"}]${pair ? ',"pet_b":[{"type":"event","text":"……"}]' : ''}},"voice_evolution":{"pet_a":["……"]${pair ? ',"pet_b":["……"]' : ''}}${pair ? ',"relationship_suggestion":{"type":"frenemy","intimacy_delta":1,"tension_delta":1}' : ''}}`;
+输出 JSON 格式（不需要续篇时 sequel_clue 直接填 null）：
+{"memories":{"pet_a":[{"type":"object","about":"……","text":"……"}]${pair ? ',"pet_b":[{"type":"event","text":"……"}]' : ''}},"voice_evolution":{"pet_a":["……"]${pair ? ',"pet_b":["……"]' : ''}}${pair ? ',"relationship_suggestion":{"type":"frenemy","intimacy_delta":1,"tension_delta":1}' : ''}${sequelSample}}`;
 
   return [
     { role: 'system', content: system },

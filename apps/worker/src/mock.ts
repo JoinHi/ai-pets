@@ -119,16 +119,30 @@ export function mockOutput(job: JobPayload): unknown {
   switch (job.stage) {
     case 'outline': {
       const cand = ctx.candidate ?? 1;
-      const card = e.scene_card_suggestions[(cand - 1) % Math.max(1, e.scene_card_suggestions.length)]
+      const seedTitle = e.story_seed?.title;
+      const loc = e.location_options[0]!;
+      const card = seedTitle
+        ?? e.scene_card_suggestions[(cand - 1) % Math.max(1, e.scene_card_suggestions.length)]
         ?? (lang === 'en' ? 'Rainy Awning Standoff' : '暴雨屋檐抢干地盘');
+      const liveHook = lang === 'en'
+        ? (e.kind === 'solo'
+          ? `Over at ${loc.name}, ${secondName} just beckoned ${a.name} closer over ${seedTitle ? `"${seedTitle}"` : 'a strange alley clue'}.`
+          : `At ${loc.name}, a second pair of wet pawprints just appeared right beside the driest tile.`)
+        : (e.kind === 'solo'
+          ? `${loc.name}那头，${secondName}正拉着${a.name}围着${seedTitle ? `「${seedTitle}」` : '一桩古怪小事'}小声比划。`
+          : `${loc.name}底下，干燥的那块砖边上多出了一双湿漉漉的小脚印。`);
+      const sequelCb = e.sequel_hook
+        ? (lang === 'en' ? [`Continue prior episode "${e.sequel_hook.source_title}": ${e.sequel_hook.key_detail}`] : [`接续上回《${e.sequel_hook.source_title}》：${e.sequel_hook.key_detail}`])
+        : [];
       const base = lang === 'en'
         ? {
             title: `${a.name} & ${secondName}: ${card}`.slice(0, 72),
-            location_id: e.location_options[0]!.location_id,
+            location_id: loc.location_id,
             scene_card: card,
+            live_hook: liveHook,
             acts: [1, 2, 3].map((i) => ({
               act: i,
-              beat: `Act ${i}: ${rand(FRAGMENTS_EN)} while ${a.name} and ${secondName} bluff stubbornly over a tiny clue, accidentally setting up a goofy twist before the dry cardboard corner changes everything.`,
+              beat: `Act ${i}: ${rand(FRAGMENTS_EN)} while ${a.name} and ${secondName} bluff stubbornly over ${e.story_seed?.detail ?? 'a tiny clue'}, accidentally setting up a goofy twist before the dry cardboard corner changes everything.`,
             })),
             conflict: `${a.name}'s secret quirk ("${a.hidden_obsession}") collides head-on with ${secondName}'s stubborn pride.`,
             twist: {
@@ -144,16 +158,17 @@ export function mockOutput(job: JobPayload): unknown {
                 ? { pet_b: `Acts cool and unbothered, drops "${e.pet_b!.catchphrase}" while secretly checking if ${a.name} is cold.` }
                 : { npc: `Dry, unhurried neighborhood eccentric who drops casual wisdom mid-banter.` }),
             },
-            callbacks: a.memories.length ? [`Echo past memory: ${a.memories[a.memories.length - 1]}`] : [],
+            callbacks: [...sequelCb, ...(a.memories.length ? [`Echo past memory: ${a.memories[a.memories.length - 1]}`] : [])].slice(0, 4),
             tip_response: a.tip ? { pet_a: `Hilariously misreads "${a.tip}" as an undercover negotiation code` } : {},
           }
         : {
             title: `${a.name}与${secondName}的${card}`.slice(0, 24),
-            location_id: e.location_options[0]!.location_id,
+            location_id: loc.location_id,
             scene_card: card,
+            live_hook: liveHook,
             acts: [1, 2, 3].map((i) => ({
               act: i,
-              beat: `第${i}幕：${rand(FRAGMENTS_ZH)}，${a.name}和${secondName}一边嘴硬较劲一边各说各话，没想到一个不起眼的小物件居然埋下了意想不到的暖心翻盘。`,
+              beat: `第${i}幕：${rand(FRAGMENTS_ZH)}，${a.name}和${secondName}围着${e.story_seed?.detail ?? '一个不起眼的小线索'}一边嘴硬较劲一边各说各话，没想到顺手埋下了意想不到的暖心翻盘。`,
             })),
             conflict: `${a.name}的秘密执念“${a.hidden_obsession}”正面撞上了${secondName}的死要面子。`,
             twist: {
@@ -169,7 +184,7 @@ export function mockOutput(job: JobPayload): unknown {
                 ? { pet_b: `表面淡定吹牛，其实悄悄护短，得意时自然带上“${e.pet_b!.catchphrase}”。` }
                 : { npc: `慢悠悠带着烟火气，一边拆台一边顺手照应小家伙。` }),
             },
-            callbacks: a.memories.length ? [`呼应记忆：${a.memories[a.memories.length - 1]}`] : [],
+            callbacks: [...sequelCb, ...(a.memories.length ? [`呼应记忆：${a.memories[a.memories.length - 1]}`] : [])].slice(0, 4),
             tip_response: a.tip ? { pet_a: `把“${a.tip}”当成街头暗号，硬生生歪打正着` } : {},
           };
 
@@ -383,18 +398,49 @@ export function mockOutput(job: JobPayload): unknown {
         ? [`Now sniffs every dusty corner suspiciously for hidden warm snacks.`]
         : [`一闻到烤红薯味就会下意识回头看雨棚方向。`];
 
+      const wrapUp = Boolean(e.sequel_hook && e.sequel_hook.arc_step >= 2);
+      const clueFor = (clueLang: Lang) => {
+        if (!e.story_seed || wrapUp) return null;
+        const sameLang = clueLang === lang;
+        if (clueLang === 'en') {
+          return {
+            key_detail: sameLang ? e.story_seed.detail.slice(0, 110) : 'A curious Bellbrook clue left half-solved by Old Street.',
+            next_hint: sameLang
+              ? `Could resurface on a future stroll around ${e.story_seed.title}`
+              : 'Could resurface on a future stroll along Old Street.',
+            ...(e.kind === 'pair' && !e.guest_mode
+              ? { friend_cue: sameLang ? `Let's finish "${e.story_seed.title}" next time!` : `Let's pick up our Old Street mystery next time!` }
+              : {}),
+          };
+        }
+        return {
+          key_detail: sameLang ? e.story_seed.detail.slice(0, 58) : '老街拐角留下的半截怪事线索。',
+          next_hint: sameLang
+            ? `下回逛老街说不定还会撞上「${e.story_seed.title}」的后续`
+            : '下回逛老街说不定还会撞上这桩怪事的后续',
+          ...(e.kind === 'pair' && !e.guest_mode
+            ? { friend_cue: sameLang ? `下回一起去把「${e.story_seed.title}」续上！` : '下回一起去把老街那桩怪事续上！' }
+            : {}),
+        };
+      };
+      const sequelClue = clueFor(a.lang);
+
       if (e.kind === 'solo') {
         return {
           memories: { pet_a: memFor(secondName, a.lang) },
           voice_evolution: { pet_a: voiceFor(a.lang) },
+          sequel_clue: sequelClue,
         };
       }
       const b = e.pet_b!;
+      const sequelClueB = !e.guest_mode && e.bilingual_mode && b.lang !== a.lang ? clueFor(b.lang) : undefined;
       const rel: RelationType = rand(['frenemy', 'secret_rival', 'acquaintance', 'buddy']);
       return {
         memories: { pet_a: memFor(b.name, a.lang), pet_b: memFor(a.name, b.lang) },
         voice_evolution: { pet_a: voiceFor(a.lang), pet_b: voiceFor(b.lang) },
         relationship_suggestion: { type: rel, intimacy_delta: 1, tension_delta: 1 },
+        sequel_clue: sequelClue,
+        ...(sequelClueB !== undefined ? { sequel_clue_b: sequelClueB } : {}),
       };
     }
   }

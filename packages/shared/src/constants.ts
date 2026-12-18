@@ -45,6 +45,12 @@ export const GUEST_OUTINGS_RECEIVED_PER_DAY = 3;
 export const OUTING_RELATIONS = ['random', 'friend_invite', 'friend_guest'] as const;
 export type OutingRelation = (typeof OUTING_RELATIONS)[number];
 
+export const SOLO_REASONS = ['legacy_solo', 'invite_lottery', 'pair_timeout', 'consecutive_solo_timeout'] as const;
+export type SoloReason = (typeof SOLO_REASONS)[number];
+
+export const OUTING_ORIGIN_CHANNELS = ['random', 'friend_invite', 'friend_guest', 'legacy_solo'] as const;
+export type OutingOriginChannel = (typeof OUTING_ORIGIN_CHANNELS)[number];
+
 export const FOOTPRINT_STICKERS = ['paw', 'fish', 'melon', 'star'] as const;
 export type FootprintSticker = (typeof FOOTPRINT_STICKERS)[number];
 

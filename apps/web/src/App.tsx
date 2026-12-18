@@ -49,6 +49,7 @@ export function App() {
   const [visitUid, setVisitUid] = useState<string | null>(null);
   const [outingPresetTarget, setOutingPresetTarget] = useState<string | null>(null);
   const [outingPresetInvite, setOutingPresetInvite] = useState<OutingInviteItem | null>(null);
+  const [outingPresetNote, setOutingPresetNote] = useState<string | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [openEncounter, setOpenEncounter] = useState<string | null>(null);
   const [decorateMode, setDecorateMode] = useState(false);
@@ -147,13 +148,15 @@ export function App() {
     setFriendsTab(tab);
     setRoute('friends');
   };
-  const planOutingWith = (uid: string) => {
+  const planOutingWith = (uid: string, note?: string | null) => {
     setOutingPresetInvite(null);
     setOutingPresetTarget(uid);
+    setOutingPresetNote(note ?? null);
     setRoute('outing');
   };
   const respondToInvite = (inv: OutingInviteItem) => {
     setOutingPresetTarget(null);
+    setOutingPresetNote(null);
     setOutingPresetInvite(inv);
     setRoute('outing');
   };
@@ -188,10 +191,15 @@ export function App() {
               `${pet.name}预计 ${out.return_at ? fmtTime(out.return_at) : '稍后'} 到家`,
               `${pet.name} gets back around ${out.return_at ? fmtTime(out.return_at) : 'soon'}`,
             )
-          : p(
-              `奇遇故事赶稿中 ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
-              `Writing the tale ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
-            ),
+          : out.encounter_kind === 'solo' && out.encounter_npc_name
+            ? p(
+                `${pet.name}在街角撞见了${out.encounter_npc_name}`,
+                `${pet.name} bumped into ${out.encounter_npc_name}`,
+              )
+            : p(
+                `奇遇故事赶稿中 ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
+                `Writing the tale ${out.progress?.done ?? 0}/${out.progress?.total ?? '?'}`,
+              ),
       sub: p('点此看看旅途近况', 'Tap to check trip progress'),
       onClick: () => setRoute('outing'),
     };
@@ -439,14 +447,15 @@ export function App() {
             : p('随缘偶遇或约上好友，0~3 件伴手礼随心装', 'Roam randomly or invite a friend—pack 0–3 gifts as you like')}
           icon={out ? 'compass' : 'door'}
           iconTone={out ? 'sky' : 'honey'}
-          onClose={() => { setRoute(null); setOutingPresetTarget(null); setOutingPresetInvite(null); }}
+          onClose={() => { setRoute(null); setOutingPresetTarget(null); setOutingPresetInvite(null); setOutingPresetNote(null); }}
         >
           <OutingPanel
             me={me}
             room={room}
             presetTargetUid={outingPresetTarget}
             presetInvite={outingPresetInvite}
-            onClearPreset={() => { setOutingPresetTarget(null); setOutingPresetInvite(null); }}
+            presetInviteNote={outingPresetNote}
+            onClearPreset={() => { setOutingPresetTarget(null); setOutingPresetInvite(null); setOutingPresetNote(null); }}
             onChanged={refresh}
             notify={notify}
             onEarn={() => setRoute('food')}
@@ -593,8 +602,9 @@ export function App() {
         <EncounterModal
           encounterId={openEncounter}
           onClose={() => { setOpenEncounter(null); void refresh(); }}
+          onOpenEncounter={(id) => setOpenEncounter(id)}
           onVisitRoom={(uid) => { setOpenEncounter(null); setVisitUid(uid); }}
-          onPlanOutingWith={(uid) => { setOpenEncounter(null); planOutingWith(uid); }}
+          onPlanOutingWith={(uid, note) => { setOpenEncounter(null); planOutingWith(uid, note); }}
           notify={notify}
         />
       )}

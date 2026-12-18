@@ -198,7 +198,9 @@ export function RoomView({
               : p(`${petName}正在街角晃悠`, `${petName} is strolling down the block`)
         : out.progress?.encounter_status === 'done'
           ? p(`${petName}正往小木屋赶`, `${petName} is trotting home`)
-          : p(`${petName}撞见新奇遇啦！`, `${petName} stumbled into a story!`);
+          : out.encounter_kind === 'solo' && out.encounter_npc_name
+            ? p(`${petName}在街角撞见了${out.encounter_npc_name}`, `${petName} bumped into ${out.encounter_npc_name}`)
+            : p(`${petName}撞见新奇遇啦！`, `${petName} stumbled into a story!`);
   const journeySub = !out
     ? null
     : readOnly
@@ -206,13 +208,15 @@ export function RoomView({
       : out.status === 'waiting'
         ? out.target_mode === 'invite_wait'
           ? p('等好友应约中 · 点此查看或改去街角随缘', 'Waiting for your friend · Tap to view or switch to open stroll')
-          : p('正等着故事小铺写手开笔 · 点此查看', 'Waiting for a writer to start · Tap to peek')
+          : p('沿着老街晃悠中 · 点此查看街角近况', 'Roaming Old Street · Tap for live street notes')
         : out.progress?.encounter_status === 'done'
           ? p('故事写好啦 · 点此看看什么时候到家', 'Tale is ready · Tap to check arrival time')
-          : p(
-              `故事赶稿中 ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · 点此围观`,
-              `Writing chapters ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · Tap to peek`,
-            );
+          : out.outline_ready && out.live_hook
+            ? out.live_hook
+            : p(
+                `故事赶稿中 ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · 点此围观`,
+                `Writing chapters ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · Tap to peek`,
+              );
 
   return (
     <div className={compact ? 'diorama-wrap compact' : 'diorama-wrap'}>

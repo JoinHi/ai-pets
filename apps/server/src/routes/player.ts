@@ -6,14 +6,14 @@ import { z } from 'zod';
 import {
   FRIEND_PAIR_OUTINGS_PER_DAY, GUEST_OUTING_COST_GRAINS, GUEST_OUTINGS_RECEIVED_PER_DAY,
   LIMITS, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE,
-  type Lang, type OutingRelation, type RoomVisibility,
+  type Lang, type OutingRelation, type RoomVisibility, type SoloReason,
 } from '@pets/shared';
 import { requireUser, type UserRow } from '../auth.ts';
 import { hashToken, newId, newToken, utcDay } from '../db.ts';
 import { loginRoutes } from './login.ts';
 import { claimPantry, creditSocial, HttpError, maybeSubsidize, nextDayAt, pantryState, spendGrains } from '../economy.ts';
 import { placeRandomly, type Engine } from '../engine.ts';
-import { relationshipKey, type OutingRow } from '../context.ts';
+import { relationshipKey, type OutingRow, type SequelHookRow } from '../context.ts';
 import {
   areFriends, canVisitRoom, countGuestOutingsReceivedToday, countPairOutingsToday, friendshipStatus, isBlocked,
 } from '../friends.ts';
@@ -21,6 +21,7 @@ import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
 import { checkUpload, type StorageProvider } from '../storage.ts';
 import { SYSTEM_UID_WORLD } from '../seed.ts';
 import { FIELD_LABELS, pickText, reqLang } from '../serverI18n.ts';
+import { storySeedById } from '../storySeeds.ts';
 import { mcpRules } from '../mcpRules.ts';
 import { localizedLocation, localizedNpc } from '../worldData.ts';
 
@@ -254,7 +255,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   // ───── 房间 ─────
 
-  function roomState(user: UserRow, pet: ReturnType<typeof formatPet> | null) {
+  function roomState(user: UserRow, pet: ReturnType<typeof formatPet> | null, lang: Lang) {
     const items = db.all(
       `SELECT i.*, p.pos_x, p.pos_y, p.z_index FROM items i
        LEFT JOIN room_placements p ON p.ref_kind = 'item' AND p.ref_id = i.item_id
@@ -271,22 +272,84 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     );
     const outing = db.get<{
       outing_id: string; encounter_id: string | null; status: string; mode: string; lang: Lang;
-      started_at: number; return_at: number | null;
+      started_at: number; return_at: number | null; pool_entered_at: number | null;
       target_pet_id: string | null; target_mode: string | null; target_deadline_at: number | null;
       fallback_to_public: number; free_recall: number; invite_id: string | null;
     }>(
-      `SELECT outing_id, encounter_id, status, mode, lang, started_at, return_at,
+      `SELECT outing_id, encounter_id, status, mode, lang, started_at, return_at, pool_entered_at,
               target_pet_id, target_mode, target_deadline_at, fallback_to_public, free_recall, invite_id
        FROM outings WHERE owner_uid = ? AND status != 'returned' ORDER BY started_at DESC LIMIT 1`,
       user.uid,
     );
     let progress = null;
+    let encounterKind: 'pair' | 'solo' | null = null;
+    let encounterRelation: OutingRelation | null = null;
+    let encounterNpcName: string | null = null;
+    let encounterLocationName: string | null = null;
+    let outlineReady = false;
+    let liveHook: string | null = null;
+
     if (outing?.encounter_id) {
       progress = db.get(
         `SELECT SUM(status = 'done') AS done, COUNT(*) AS total FROM jobs WHERE encounter_id = ?`, outing.encounter_id,
       );
-      const enc = db.get<{ status: string }>(`SELECT status FROM encounters WHERE encounter_id = ?`, outing.encounter_id);
+      const enc = db.get<{
+        kind: 'pair' | 'solo'; outing_relation: OutingRelation; npc_id: string | null; location_id: string | null; status: string;
+      }>(
+        `SELECT kind, outing_relation, npc_id, location_id, status FROM encounters WHERE encounter_id = ?`, outing.encounter_id,
+      );
       progress = { ...progress, encounter_status: enc?.status };
+      if (enc) {
+        encounterKind = enc.kind;
+        encounterRelation = enc.outing_relation;
+        if (enc.npc_id) {
+          const npcRow = db.get<{ name: string }>(`SELECT name FROM npcs WHERE npc_id = ?`, enc.npc_id);
+          encounterNpcName = localizedNpc(enc.npc_id, lang, { name: npcRow?.name ?? '', persona: '' }).name;
+        }
+        if (enc.location_id) {
+          const locRow = db.get<{ name: string }>(`SELECT name FROM locations WHERE location_id = ?`, enc.location_id);
+          encounterLocationName = localizedLocation(enc.location_id, lang, { name: locRow?.name ?? '', description: '' }).name;
+        }
+        // 大纲定稿后提取一句不剧透的真实画面钩子
+        const pickJob = db.get<{ status: string; output_json: string | null }>(
+          `SELECT status, output_json FROM jobs WHERE encounter_id = ? AND stage = 'outline_pick' LIMIT 1`,
+          outing.encounter_id,
+        );
+        let chosenPart: string | null = null;
+        if (pickJob) {
+          if (pickJob.status === 'done' && pickJob.output_json) {
+            try {
+              const parsed = JSON.parse(pickJob.output_json) as { chosen_candidate?: number };
+              chosenPart = String(parsed.chosen_candidate ?? 1);
+            } catch { chosenPart = '1'; }
+          }
+        } else {
+          chosenPart = '1';
+        }
+        if (chosenPart) {
+          const outlineJob = db.get<{ status: string; output_json: string | null }>(
+            `SELECT status, output_json FROM jobs WHERE encounter_id = ? AND stage = 'outline' AND part = ? AND status = 'done'`,
+            outing.encounter_id, chosenPart,
+          );
+          if (outlineJob?.output_json) {
+            outlineReady = true;
+            try {
+              const outObj = JSON.parse(outlineJob.output_json) as { live_hook?: string; scene_card?: string; location_id?: string };
+              if (outObj.location_id && !encounterLocationName) {
+                const locRow = db.get<{ name: string }>(`SELECT name FROM locations WHERE location_id = ?`, outObj.location_id);
+                encounterLocationName = localizedLocation(outObj.location_id, lang, { name: locRow?.name ?? '', description: '' }).name;
+              }
+              if (outObj.live_hook?.trim()) {
+                liveHook = outObj.live_hook.trim();
+              } else if (outObj.scene_card) {
+                liveHook = enc.kind === 'solo' && encounterNpcName
+                  ? pickText(lang, `${encounterLocationName ?? '老街拐角'}，${pet?.name ?? '小家伙'}正和${encounterNpcName}撞上「${outObj.scene_card}」。`, `Over at ${encounterLocationName ?? 'Old Street'}, ${pet?.name ?? 'your pet'} and ${encounterNpcName} just stumbled into "${outObj.scene_card}".`)
+                  : pickText(lang, `${encounterLocationName ?? '老街拐角'}那边传出动静，像是正上演「${outObj.scene_card}」。`, `Over by ${encounterLocationName ?? 'Old Street'}, something resembling "${outObj.scene_card}" is already underway.`);
+              }
+            } catch { /* ignore */ }
+          }
+        }
+      }
     }
     const targetPetName = outing?.target_pet_id
       ? db.get<{ name: string }>(`SELECT name FROM pets WHERE pet_id = ?`, outing.target_pet_id)?.name ?? null
@@ -301,6 +364,12 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
             fallback_to_public: Boolean(outing.fallback_to_public),
             free_recall: Boolean(outing.free_recall),
             target_pet_name: targetPetName,
+            encounter_kind: encounterKind,
+            encounter_relation: encounterRelation,
+            encounter_npc_name: encounterNpcName,
+            encounter_location_name: encounterLocationName,
+            outline_ready: outlineReady,
+            live_hook: liveHook,
             progress,
           }
         : null,
@@ -308,16 +377,18 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   }
 
   app.get('/api/room', async req => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     const now = Date.now();
     if (engine.expireFriendInvites(now)) engine.notifyWork();
     engine.completeReturns(now, user.uid);
-    return roomState(user, formatPet(myPet(user.uid)));
+    return roomState(user, formatPet(myPet(user.uid)), lang);
   });
   app.get('/api/home', async req => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
-    const me = playerState(user, reqLang(req));
-    return { me, room: roomState(user, me.pet) };
+    const me = playerState(user, lang);
+    return { me, room: roomState(user, me.pet, lang) };
   });
 
   app.put('/api/room/placements', async (req) => {
@@ -485,9 +556,13 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     if (body.target_mode && !body.target_uid) {
       throw new HttpError(400, pickText(lang, '请先选定一位街坊好友', 'Please pick a friend first'));
     }
+    if (body.target_mode === 'guest' && body.invite_note) {
+      throw new HttpError(400, pickText(lang, '请客兜风不能附带约伴纸条哦', 'Guest strolls cannot include an invite note'));
+    }
 
     const now = Date.now();
     const outingId = newId('out');
+    const ruleVersion = engine.currentRuleVersion();
     let inviteIdCreated: string | null = null;
     let pairedImmediately = false;
     let shouldWake = true;
@@ -548,10 +623,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         spendGrains(db, user.uid, cost, 'outing', outingId, now, lang);
         db.run(
           `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
-            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
-           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?)`,
+            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id,
+            rule_version, origin_channel)
+           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?, ?, 'friend_invite')`,
           outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
-          inv.from_pet_id, outA.outing_id, inv.invite_id,
+          inv.from_pet_id, outA.outing_id, inv.invite_id, ruleVersion,
         );
         db.run(
           `UPDATE outings SET target_mode = 'invite_paired', target_outing_id = ?, target_deadline_at = NULL WHERE outing_id = ?`,
@@ -611,10 +687,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
           spendGrains(db, user.uid, GUEST_OUTING_COST_GRAINS, 'outing', outingId, now, lang);
           db.run(
             `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
-              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
-             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'guest', NULL, NULL, NULL, 0, NULL)`,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id,
+              rule_version, origin_channel)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'guest', NULL, NULL, NULL, 0, NULL, ?, 'friend_guest')`,
             outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, GUEST_OUTING_COST_GRAINS, now,
-            targetPet.pet_id,
+            targetPet.pet_id, ruleVersion,
           );
           packAndSend();
           return;
@@ -635,10 +712,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
           spendGrains(db, user.uid, cost, 'outing', outingId, now, lang);
           db.run(
             `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
-              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
-             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?)`,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id,
+              rule_version, origin_channel)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?, ?, 'friend_invite')`,
             outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
-            targetPet.pet_id, reverseInvite.from_outing_id, reverseInvite.invite_id,
+            targetPet.pet_id, reverseInvite.from_outing_id, reverseInvite.invite_id, ruleVersion,
           );
           db.run(
             `UPDATE outings SET target_mode = 'invite_paired', target_outing_id = ?, target_deadline_at = NULL WHERE outing_id = ?`,
@@ -681,10 +759,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         if (targetWaitingPublic) {
           db.run(
             `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
-              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
-             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, ?, ?)`,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id,
+              rule_version, origin_channel)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, ?, ?, ?, 'friend_invite')`,
             outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
-            targetPet.pet_id, targetWaitingPublic.outing_id, fallback, newInvId,
+            targetPet.pet_id, targetWaitingPublic.outing_id, fallback, newInvId, ruleVersion,
           );
           // 保留 pool_entered_at：好友中途召回时，对方能回到公海接着等
           db.run(
@@ -713,10 +792,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         const expiresAt = now + config.friendWaitSec * 1000;
         db.run(
           `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
-            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
-           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_wait', NULL, ?, NULL, ?, ?)`,
+            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id,
+            rule_version, origin_channel)
+           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_wait', NULL, ?, NULL, ?, ?, ?, 'friend_invite')`,
           outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
-          targetPet.pet_id, expiresAt, fallback, newInvId,
+          targetPet.pet_id, expiresAt, fallback, newInvId, ruleVersion,
         );
         db.run(
           `INSERT INTO outing_invites (invite_id, from_uid, to_uid, from_pet_id, to_pet_id, from_outing_id,
@@ -735,13 +815,25 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         return;
       }
 
-      // ─── 分支 C：普通公海结伴 / 独行探险 ───
+      // ─── 分支 C：普通公海随缘结伴 / 兼容旧客户端主动独行 ───
       spendGrains(db, user.uid, OUTING_COST_GRAINS[body.mode], 'outing', outingId, now, lang);
-      db.run(
-        `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at, pool_entered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        outingId, pet.pet_id, user.uid, body.mode, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS[body.mode], now, now,
-      );
+      if (body.mode === 'solo') {
+        db.run(
+          `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+            pool_entered_at, rule_version, origin_channel, solo_invite_eligible, solo_invite_rolled, first_pool_entered_at)
+           VALUES (?, ?, ?, 'solo', ?, ?, ?, ?, ?, ?, 1, 'legacy_solo', 0, 0, NULL)`,
+          outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS.solo, now, now,
+        );
+      } else {
+        const { eligible, rolled, prevOwnKind } = engine.rollSoloInvite(pet.pet_id);
+        db.run(
+          `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+            pool_entered_at, rule_version, origin_channel, solo_invite_eligible, solo_invite_rolled, prev_own_kind, first_pool_entered_at)
+           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, ?, 'random', ?, ?, ?, ?)`,
+          outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS.pair, now, now,
+          ruleVersion, eligible, rolled, prevOwnKind, now,
+        );
+      }
       packAndSend();
     });
     if (shouldWake) engine.notifyWork();
@@ -755,31 +847,81 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   // ───── 奇遇 / 日记 ─────
 
+  /** 严格校验某用户是否有权作为当事主人阅读指定前情场次。 */
+  function canReadEncounterAsOwner(uid: string, encounterId: string): { encounter_id: string; title: string } | null {
+    const enc = db.get<{
+      encounter_id: string; status: string; result_json: string | null; outing_a_id: string; outing_b_id: string | null; owner_b_uid: string | null;
+    }>(
+      `SELECT encounter_id, status, result_json, outing_a_id, outing_b_id, owner_b_uid FROM encounters WHERE encounter_id = ?`,
+      encounterId,
+    );
+    if (!enc || enc.status !== 'done' || !enc.result_json) return null;
+    const ownOuting = db.get(
+      `SELECT 1 FROM outings WHERE encounter_id = ? AND owner_uid = ? AND status = 'returned'`,
+      encounterId, uid,
+    );
+    const guestOwned = !ownOuting && enc.owner_b_uid === uid && !enc.outing_b_id
+      && Boolean(db.get(`SELECT 1 FROM outings WHERE outing_id = ? AND status = 'returned'`, enc.outing_a_id));
+    if (!ownOuting && !guestOwned) return null;
+    try {
+      const parsed = JSON.parse(enc.result_json) as { title?: string };
+      return { encounter_id: enc.encounter_id, title: parsed.title ?? '' };
+    } catch {
+      return null;
+    }
+  }
+
   app.get('/api/encounters', async (req) => {
+    const lang = reqLang(req);
     const user = requireUser(db, req);
     engine.completeReturns(Date.now(), user.uid);
-    const mine = db.all<{ encounter_id: string; result_json: string; finished_at: number; side: string; rating_a: string | null; rating_b: string | null; outing_relation: OutingRelation }>(
-      `SELECT encounter_id, result_json, finished_at, side, rating_a, rating_b, outing_relation FROM (
-         SELECT e.encounter_id, e.result_json, e.finished_at, o.side, e.rating_a, e.rating_b, e.outing_relation
+    const mine = db.all<{
+      encounter_id: string; result_json: string; finished_at: number; side: string;
+      rating_a: string | null; rating_b: string | null; outing_relation: OutingRelation;
+      solo_reason: SoloReason | null; sequel_of_encounter_id: string | null; story_seed_id: string | null;
+    }>(
+      `SELECT encounter_id, result_json, finished_at, side, rating_a, rating_b, outing_relation, solo_reason, sequel_of_encounter_id, story_seed_id FROM (
+         SELECT e.encounter_id, e.result_json, e.finished_at, o.side, e.rating_a, e.rating_b, e.outing_relation,
+                e.solo_reason, e.sequel_of_encounter_id, e.story_seed_id
          FROM outings o
          JOIN encounters e ON e.encounter_id = o.encounter_id
          WHERE o.owner_uid = ? AND o.status = 'returned' AND e.status = 'done'
          UNION ALL
-         SELECT e.encounter_id, e.result_json, e.finished_at, 'pet_b' AS side, e.rating_a, e.rating_b, e.outing_relation
+         SELECT e.encounter_id, e.result_json, e.finished_at, 'pet_b' AS side, e.rating_a, e.rating_b, e.outing_relation,
+                e.solo_reason, e.sequel_of_encounter_id, e.story_seed_id
          FROM encounters e
          JOIN outings oa ON oa.outing_id = e.outing_a_id
          WHERE e.owner_b_uid = ? AND e.outing_b_id IS NULL AND e.status = 'done' AND oa.status = 'returned'
        ) ORDER BY finished_at DESC LIMIT 50`,
       user.uid, user.uid,
     );
-    const previews = db.all<{ encounter_id: string; result_json: string; finished_at: number; outing_relation: OutingRelation }>(
-      `SELECT DISTINCT e.encounter_id, e.result_json, e.finished_at, e.outing_relation FROM jobs j
+    const previews = db.all<{
+      encounter_id: string; result_json: string; finished_at: number; outing_relation: OutingRelation;
+      solo_reason: SoloReason | null; story_seed_id: string | null;
+    }>(
+      `SELECT DISTINCT e.encounter_id, e.result_json, e.finished_at, e.outing_relation, e.solo_reason, e.story_seed_id FROM jobs j
        JOIN workers w ON w.worker_id = j.done_by_worker JOIN encounters e ON e.encounter_id = j.encounter_id
        WHERE w.owner_uid = ? AND e.status = 'done' ORDER BY e.finished_at DESC LIMIT 50`,
       user.uid,
     );
-    const brief = (r: { encounter_id: string; result_json: string; finished_at: number; outing_relation?: OutingRelation }, side?: string) => {
+    const brief = (
+      r: {
+        encounter_id: string; result_json: string; finished_at: number; outing_relation?: OutingRelation;
+        solo_reason?: SoloReason | null; sequel_of_encounter_id?: string | null; story_seed_id?: string | null;
+      },
+      side?: string,
+    ) => {
       const res = JSON.parse(r.result_json);
+      const partnerName = res.kind === 'pair'
+        ? (side === 'pet_b' ? res.pets?.pet_a?.name : res.pets?.pet_b?.name) ?? null
+        : null;
+      const npcName = res.npc?.npc_id
+        ? localizedNpc(res.npc.npc_id, lang, { name: res.npc.name ?? '', persona: '' }).name
+        : (res.npc?.name ?? null);
+      const seedDef = storySeedById(res.story_seed?.seed_id ?? r.story_seed_id);
+      const prevAuthorized = side && r.sequel_of_encounter_id
+        ? Boolean(canReadEncounterAsOwner(user.uid, r.sequel_of_encounter_id))
+        : false;
       return {
         encounter_id: r.encounter_id,
         title: res.title,
@@ -787,8 +929,16 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         lang: res.lang ?? 'zh',
         bilingual_mode: Boolean(res.bilingual_mode),
         outing_relation: res.outing_relation ?? r.outing_relation ?? 'random',
+        solo_reason: res.solo_reason ?? r.solo_reason ?? null,
         guest_mode: Boolean(res.guest_mode ?? (r.outing_relation === 'friend_guest')),
-        location: res.location.name,
+        is_reunion: Boolean(res.reunion),
+        partner_name: partnerName,
+        npc_name: npcName,
+        story_seed_title: seedDef ? seedDef.title[lang] : (res.story_seed?.title ?? null),
+        has_previous_episode: prevAuthorized,
+        location: res.location?.location_id
+          ? localizedLocation(res.location.location_id, lang, { name: res.location.name ?? '', description: '' }).name
+          : res.location.name,
         hook: side ? res.diaries[side]?.hook : res.diaries.pet_a?.hook,
         finished_at: r.finished_at,
       };
@@ -802,12 +952,14 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   app.get<{ Params: { id: string } }>('/api/encounters/:id', async (req) => {
     const lang = reqLang(req);
     const user = requireUser(db, req);
-    engine.completeReturns(Date.now(), user.uid);
+    const now = Date.now();
+    engine.completeReturns(now, user.uid);
     const enc = db.get<{
-      encounter_id: string; kind: 'pair' | 'solo'; outing_relation: OutingRelation; status: string;
+      encounter_id: string; kind: 'pair' | 'solo'; outing_relation: OutingRelation; solo_reason: SoloReason | null;
+      story_seed_id: string | null; sequel_of_encounter_id: string | null; status: string;
       result_json: string | null; outing_a_id: string; outing_b_id: string | null;
       pet_a_id: string; pet_b_id: string | null; owner_a_uid: string; owner_b_uid: string | null;
-      rating_a: string | null; rating_b: string | null; context_json: string;
+      rating_a: string | null; rating_b: string | null; read_a_at: number | null; read_b_at: number | null; context_json: string;
     }>(
       `SELECT * FROM encounters WHERE encounter_id = ?`, req.params.id,
     );
@@ -840,7 +992,19 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       throw new HttpError(403, pickText(lang, '这不是你家的奇遇手账哦', 'This adventure belongs to another cottage'));
     }
 
+    // 记录当事主人首次阅读时间（用于续篇读完次日再出门指标）
+    if (role === 'owner' && ownerSide === 'pet_a' && !enc.read_a_at) {
+      db.run(`UPDATE encounters SET read_a_at = ? WHERE encounter_id = ? AND read_a_at IS NULL`, now, enc.encounter_id);
+    } else if (role === 'owner' && ownerSide === 'pet_b' && !enc.read_b_at) {
+      db.run(`UPDATE encounters SET read_b_at = ? WHERE encounter_id = ? AND read_b_at IS NULL`, now, enc.encounter_id);
+    }
+
     const result = JSON.parse(enc.result_json);
+    const sequelFrom = result.sequel_from as {
+      encounter_id?: string; seed_id?: string; key_detail?: string;
+    } | null | undefined;
+    delete result.sequel_created;
+    delete result.sequel_from;
     for (const side of ['pet_a', 'pet_b']) {
       if (result.diaries[side] && !(role === 'owner' && ownerSide === side)) delete result.diaries[side].owner_only_os;
     }
@@ -881,14 +1045,73 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       }
     }
 
+    // 页脚「上回那件事」：只链接当事主人有权阅读的真实前情，绝不向无关方或围观写手暴露
+    let previousEpisode = null;
+    const prevId = enc.sequel_of_encounter_id ?? sequelFrom?.encounter_id ?? null;
+    if (role === 'owner' && prevId) {
+      const prev = canReadEncounterAsOwner(user.uid, prevId);
+      if (prev) {
+        const prevSeed = storySeedById(sequelFrom?.seed_id ?? enc.story_seed_id);
+        previousEpisode = {
+          encounter_id: prev.encounter_id,
+          title: prev.title,
+          seed_id: prevSeed?.seed_id ?? sequelFrom?.seed_id ?? null,
+          seed_title: prevSeed ? prevSeed.title[lang] : null,
+          key_detail: sequelFrom?.key_detail ?? null,
+        };
+      }
+    }
+
+    // 本场留下的续篇线索与「约它续上」建议（仅返回给该宠物当事主人）
+    let sequelOffer = null;
+    if (role === 'owner' && ownerSide) {
+      const myPetId = ownerSide === 'pet_a' ? enc.pet_a_id : enc.pet_b_id;
+      if (myPetId) {
+        const hook = db.get<SequelHookRow>(
+          `SELECT * FROM pet_sequel_hooks WHERE source_encounter_id = ? AND pet_id = ? ORDER BY created_at DESC LIMIT 1`,
+          enc.encounter_id, myPetId,
+        );
+        if (hook) {
+          const seedDef = storySeedById(hook.seed_id);
+          sequelOffer = {
+            hook_id: hook.hook_id,
+            seed_id: hook.seed_id,
+            seed_title: seedDef ? seedDef.title[lang] : hook.seed_id,
+            key_detail: hook.key_detail,
+            next_hint: hook.next_hint,
+            friend_cue: hook.friend_cue,
+            active: hook.status === 'active' && hook.remaining_trips > 0,
+            remaining_trips: hook.remaining_trips,
+          };
+        }
+      }
+    }
+
+    const npcDisplay = result.npc?.npc_id
+      ? {
+          ...result.npc,
+          name: localizedNpc(result.npc.npc_id, lang, { name: result.npc.name ?? '', persona: '' }).name,
+        }
+      : result.npc;
+    const isReunion = Boolean(result.reunion ?? (ctx.relationship && ctx.relationship.encounter_count >= 1));
+    const partnerName = enc.kind === 'pair'
+      ? (ownerSide === 'pet_b' ? result.pets?.pet_a?.name : result.pets?.pet_b?.name) ?? null
+      : null;
+
     const rating = ownerSide === 'pet_a' ? enc.rating_a : ownerSide === 'pet_b' ? enc.rating_b : null;
     return {
       ...result,
+      npc: npcDisplay,
       outing_relation: result.outing_relation ?? enc.outing_relation ?? 'random',
+      solo_reason: result.solo_reason ?? enc.solo_reason ?? null,
       guest_mode: Boolean(result.guest_mode ?? (enc.outing_relation === 'friend_guest')),
+      is_reunion: isReunion,
+      partner_name: partnerName,
       encounter_id: enc.encounter_id,
       viewer: { role, side: ownerSide, rating },
       companion,
+      previous_episode: previousEpisode,
+      sequel_offer: sequelOffer,
       icons,
       item_names: names,
     };

@@ -7,20 +7,22 @@
 
 import { EventEmitter } from 'node:events';
 import {
-  PAIR_REWARDS, PROMPT_VERSION, RECALL_REFUND_SEC, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SOLO_REWARDS, SPRITE_SIZE, STAGE_DEPS,
+  LIMITS, PAIR_REWARDS, PROMPT_VERSION, RECALL_REFUND_SEC, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SOLO_REWARDS, SPRITE_SIZE, STAGE_DEPS,
   type DiaryOutput, type EncounterContext, type JobPayload, type Lang, type LoreOutput, type MemoryOutput,
   type OutingRelation, type OutlineOutput, type OutlinePickOutput, type PolishOutput, type ReviewOutput, type SceneOutput,
-  type SecretOutput, type Stage, type StageContext, type SubmitResponse,
+  type SecretOutput, type SoloReason, type Stage, type StageContext, type SubmitResponse,
 } from '@pets/shared';
 import type { Config } from './config.ts';
 import { newId, type Db } from './db.ts';
 import { addGrains, creditJobReward, creditSocial, HttpError, takeWorldQuota, worldQuotaLeft } from './economy.ts';
 import {
-  buildGuestPairContext, buildPairContext, buildSoloContext, relationshipKey, secretSources, type OutingRow,
+  activeSequelHook, buildGuestPairContext, buildPairContext, buildSoloContext, relationshipKey, secretSources,
+  type OutingRow,
 } from './context.ts';
 import { areFriends, isBlocked } from './friends.ts';
 import { buildPrompt } from './prompts.ts';
 import { pickText } from './serverI18n.ts';
+import { storySeedById } from './storySeeds.ts';
 import { validateOutput } from './validate.ts';
 import type { Blocklist } from './safety.ts';
 import { SYSTEM_UID_WORLD } from './seed.ts';
@@ -55,6 +57,10 @@ interface EncounterRow {
   kind: 'pair' | 'solo';
   lang: Lang;
   outing_relation: OutingRelation;
+  solo_reason: SoloReason | null;
+  story_seed_id: string | null;
+  sequel_of_encounter_id: string | null;
+  sequel_hook_id: string | null;
   outing_a_id: string;
   outing_b_id: string | null;
   pet_a_id: string;
@@ -73,8 +79,11 @@ function readEncounterContext(enc: EncounterRow): EncounterContext {
   const ctx = JSON.parse(enc.context_json) as EncounterContext;
   ctx.lang ??= enc.lang ?? 'zh';
   ctx.outing_relation ??= enc.outing_relation ?? 'random';
+  ctx.solo_reason ??= enc.solo_reason ?? null;
   ctx.guest_mode ??= ctx.outing_relation === 'friend_guest';
   ctx.shared_history ??= [];
+  ctx.story_seed ??= null;
+  ctx.sequel_hook ??= null;
   ctx.director_cards ??= [];
   ctx.finds ??= [];
   for (const pet of [ctx.pet_a, ctx.pet_b]) {
@@ -356,8 +365,50 @@ export class Engine {
     return { ok: true };
   }
 
+  /** 本人实际有出门单且成功结算的最近一场奇遇（不含被请客客串、主动召回或写作失败）。 */
+  lastSettledOwnEncounter(petId: string): { encounter_id: string; kind: 'pair' | 'solo'; finished_at: number | null } | undefined {
+    return this.db.get<{ encounter_id: string; kind: 'pair' | 'solo'; finished_at: number | null }>(
+      `SELECT e.encounter_id, e.kind, e.finished_at
+       FROM outings o
+       JOIN encounters e ON e.encounter_id = o.encounter_id
+       WHERE o.pet_id = ? AND o.status = 'returned' AND e.status = 'done'
+       ORDER BY COALESCE(e.finished_at, o.returned_at, o.started_at) DESC
+       LIMIT 1`,
+      petId,
+    );
+  }
+
+  /** 新建出门单对应的规则版本：v2 启用新规则；shadow/legacy 沿用旧门槛（shadow 会同时暗跑抽签）。 */
+  currentRuleVersion(): number {
+    return this.config.outingRulesMode === 'v2' ? 2 : 1;
+  }
+
+  /**
+   * 随缘单首次进入公海池时固定抽一次 8% 街坊邀约，并记录该宠物上一趟本人结算类型（供后续轮询直读，避免重复联表查询）：
+   * 首次出门的新宠物与上一趟已经独行的宠物跳过抽签，但照常享有无人时的独行兜底。
+   */
+  rollSoloInvite(petId: string): { eligible: number; rolled: number; prevOwnKind: 'none' | 'pair' | 'solo' } {
+    const last = this.lastSettledOwnEncounter(petId);
+    const prevOwnKind: 'none' | 'pair' | 'solo' = last ? last.kind : 'none';
+    if (this.config.outingRulesMode === 'legacy') return { eligible: 0, rolled: 0, prevOwnKind };
+    if (!last || last.kind === 'solo') return { eligible: 0, rolled: 0, prevOwnKind };
+    const rolled = Math.random() < this.config.soloInviteRate ? 1 : 0;
+    return { eligible: 1, rolled, prevOwnKind };
+  }
+
   /** 把约伴中的出门单放进公海。poolSince 是公海等待的起算时间；freeRecall 赋予动笔前随时全额召回的权利。 */
   private moveToPublicPool(o: OutingRow, poolSince: number, freeRecall: boolean) {
+    // 仅在首次进入公海池时抽签并记录 first_pool_entered_at；解绑重入池绝不重抽、不重复计入入池指标
+    if (o.solo_invite_rolled === null || o.solo_invite_rolled === undefined) {
+      const { eligible, rolled, prevOwnKind } = this.rollSoloInvite(o.pet_id);
+      this.db.run(
+        `UPDATE outings SET target_pet_id = NULL, target_mode = NULL, target_outing_id = NULL, target_deadline_at = NULL,
+         invite_id = NULL, paired_at = NULL, pool_entered_at = ?, first_pool_entered_at = COALESCE(first_pool_entered_at, ?),
+         solo_invite_eligible = ?, solo_invite_rolled = ?, prev_own_kind = ?, free_recall = MAX(free_recall, ?) WHERE outing_id = ?`,
+        poolSince, poolSince, eligible, rolled, prevOwnKind, freeRecall ? 1 : 0, o.outing_id,
+      );
+      return;
+    }
     this.db.run(
       `UPDATE outings SET target_pet_id = NULL, target_mode = NULL, target_outing_id = NULL, target_deadline_at = NULL,
        invite_id = NULL, paired_at = NULL, pool_entered_at = ?, free_recall = MAX(free_recall, ?) WHERE outing_id = ?`,
@@ -824,16 +875,39 @@ export class Engine {
   /**
    * 从流浪池里组一场新奇遇：
    * - 敲门请客兜风（guest）：开写前二次复查好友/拉黑/开关，无论 allowSelfWork 永远禁止双方主人领单
-   * - 双向互锁约伴（invite_paired）：跳过跨语等待直通双语罗生门、绕开 pairTimeoutSec、不被路人抢配，同样禁止双方主人领单
+   * - 双向互锁约伴（invite_paired）：跳过跨语等待直通双语罗生门、绕开独行门槛、不被路人抢配，同样禁止双方主人领单
    * - 等友中（invite_wait）：窗口期内严格保护，绝不配路人也不转独行
-   * - 公海结伴：排除拉黑玩家，同语优先，跨语与超时均按 pool_entered_at ?? started_at 计时
+   * - 公海结伴：先俯瞰完整公海池（排除同主人、拉黑与受保护单），只要池里存在合适伙伴（哪怕当前写手受限）绝不误判转独行；
+   *   真正落单时按 rule_version 执行 10 分钟街坊邀约 / 30 分钟随缘兜底 / 45 分钟连独行保护
    */
   private tryCreateEncounter(worker: WorkerRow, now: number, lockSec: number): JobRow | null {
     const cutoff = this.isOfficial(worker) ? now - this.config.officialDelaySec * 1000 : now;
-    const allWaiting = this.db.all<OutingRow>(
-      `SELECT * FROM outings WHERE status = 'waiting' AND started_at <= ? ORDER BY started_at`,
-      cutoff,
+    const fullWaiting = this.db.all<OutingRow>(
+      `SELECT * FROM outings WHERE status = 'waiting' ORDER BY started_at`,
     );
+    if (!fullWaiting.length) return null;
+
+    // 批量预加载在池用户之间的拉黑关系，避免匹配循环内 O(N^2) 查库
+    const waitingUids = [...new Set(fullWaiting.map((o) => o.owner_uid))];
+    const blockedPairs = new Set<string>();
+    if (waitingUids.length >= 2) {
+      const blockRows = waitingUids.length <= 400
+        ? this.db.all<{ blocker_uid: string; blocked_uid: string }>(
+            `SELECT blocker_uid, blocked_uid FROM user_blocks
+             WHERE blocker_uid IN (${waitingUids.map(() => '?').join(',')})
+               AND blocked_uid IN (${waitingUids.map(() => '?').join(',')})`,
+            ...waitingUids, ...waitingUids,
+          )
+        : this.db.all<{ blocker_uid: string; blocked_uid: string }>(
+            `SELECT blocker_uid, blocked_uid FROM user_blocks`,
+          );
+      for (const r of blockRows) {
+        blockedPairs.add(`${r.blocker_uid}\0${r.blocked_uid}`);
+        blockedPairs.add(`${r.blocked_uid}\0${r.blocker_uid}`);
+      }
+    }
+    const isPairBlocked = (uidA: string, uidB: string) =>
+      uidA !== uidB && blockedPairs.has(`${uidA}\0${uidB}`);
 
     const pickPartner = (a: OutingRow, pool: OutingRow[]) => {
       const last = this.db.get<{ pet_a_id: string; pet_b_id: string | null }>(
@@ -845,17 +919,19 @@ export class Engine {
     };
 
     const handled = new Set<string>();
-    for (const a of allWaiting) {
+    for (const a of fullWaiting) {
       if (handled.has(a.outing_id)) continue;
 
-      // 1. 独行探险
+      // 1. 兼容旧版客户端主动提交的独行单
       if (a.mode === 'solo') {
+        if (this.isOfficial(worker) && a.started_at > cutoff) continue;
         if (!this.config.allowSelfWork && a.owner_uid === worker.owner_uid) continue;
-        return this.createEncounter(a, null, worker, now, lockSec);
+        return this.createEncounter(a, null, worker, now, lockSec, { soloReason: 'legacy_solo' });
       }
 
       // 2. 敲门请客兜风（离线客串）
       if (a.target_mode === 'guest') {
+        if (this.isOfficial(worker) && a.started_at > cutoff) continue;
         const bPet = a.target_pet_id
           ? this.db.get<{ pet_id: string; owner_uid: string }>(`SELECT pet_id, owner_uid FROM pets WHERE pet_id = ?`, a.target_pet_id)
           : undefined;
@@ -879,16 +955,15 @@ export class Engine {
         return this.createGuestEncounter(a, bPet!.pet_id, bPet!.owner_uid, worker, now, lockSec);
       }
 
-      // 3. 正在等好友应约：受保护不被路人抢配，也绕开 pairTimeoutSec 转独行
+      // 3. 正在等好友应约：受保护不被路人抢配，也绝不转独行
       if (a.target_mode === 'invite_wait') {
         continue;
       }
 
-      // 4. 双方已互锁的约伴配对：跳过同语等待直通双语罗生门，绕开 pairTimeoutSec
+      // 4. 双方已互锁的约伴配对：跳过同语等待直通双语罗生门，绝不转独行
       if (a.target_mode === 'invite_paired') {
-        const b = a.target_outing_id ? allWaiting.find((x) => x.outing_id === a.target_outing_id) : undefined;
+        const b = a.target_outing_id ? fullWaiting.find((x) => x.outing_id === a.target_outing_id) : undefined;
         if (!b) {
-          // 可能是官方保底 Worker 延迟窗口把更晚应约的一方过滤掉了；若对方仍在 waiting 就继续等
           const partnerRow = a.target_outing_id
             ? this.db.get<OutingRow>(`SELECT * FROM outings WHERE outing_id = ?`, a.target_outing_id)
             : undefined;
@@ -901,8 +976,12 @@ export class Engine {
           handled.add(a.outing_id);
           continue;
         }
+        if (this.isOfficial(worker) && (a.started_at > cutoff || b.started_at > cutoff)) {
+          handled.add(b.outing_id);
+          continue;
+        }
         // 开写前复查拉黑状态
-        if (isBlocked(this.db, a.owner_uid, b.owner_uid)) {
+        if (isPairBlocked(a.owner_uid, b.owner_uid)) {
           const inv = a.invite_id
             ? this.db.get<{ invite_id: string; from_outing_id: string }>(`SELECT invite_id, from_outing_id FROM outing_invites WHERE invite_id = ?`, a.invite_id)
             : undefined;
@@ -932,34 +1011,81 @@ export class Engine {
         });
       }
 
-      // 5. 公海随机结伴（排除拉黑与非公海单）
+      // 5. 公海随缘单（先俯瞰完整公海池判断是否有合适伙伴，再看本写手能否领单）
+      if (this.isOfficial(worker) && a.started_at > cutoff) continue;
       if (!this.config.allowSelfWork && a.owner_uid === worker.owner_uid) continue;
-      const partners = allWaiting.filter((b) =>
-        b !== a
+
+      const fullPartners = fullWaiting.filter((b) =>
+        b.outing_id !== a.outing_id
         && !handled.has(b.outing_id)
         && b.mode === 'pair'
         && b.target_mode === null
         && b.owner_uid !== a.owner_uid
-        && (this.config.allowSelfWork || b.owner_uid !== worker.owner_uid)
-        && !isBlocked(this.db, a.owner_uid, b.owner_uid),
+        && !isPairBlocked(a.owner_uid, b.owner_uid),
       );
-      if (partners.length) {
-        // 1. 同语优先
-        const sameLang = partners.filter((b) => b.lang === a.lang);
-        if (sameLang.length) {
-          return this.createEncounter(a, pickPartner(a, sameLang), worker, now, lockSec);
+      const canWorkerPairWith = (b: OutingRow) =>
+        (this.config.allowSelfWork || b.owner_uid !== worker.owner_uid)
+        && (!this.isOfficial(worker) || b.started_at <= cutoff);
+
+      const aPoolSince = a.pool_entered_at ?? a.started_at;
+      const crossWaitMs = this.config.crossLangWaitSec * 1000;
+
+      // 5.1 同语优先：本写手能配同语伙伴则立刻配
+      const sameLangAll = fullPartners.filter((b) => b.lang === a.lang);
+      const sameLangForWorker = sameLangAll.filter(canWorkerPairWith);
+      if (sameLangForWorker.length) {
+        return this.createEncounter(a, pickPartner(a, sameLangForWorker), worker, now, lockSec);
+      }
+
+      // 5.2 跨语兜底走“双语罗生门”：任一方等满同语优先窗且本写手能接时促成跨语结伴
+      const crossReadyAll = fullPartners.filter((b) =>
+        b.lang !== a.lang
+        && ((now - aPoolSince >= crossWaitMs) || (now - (b.pool_entered_at ?? b.started_at) >= crossWaitMs)),
+      );
+      const crossForWorker = crossReadyAll.filter(canWorkerPairWith);
+      if (crossForWorker.length) {
+        return this.createEncounter(a, pickPartner(a, crossForWorker), worker, now, lockSec);
+      }
+
+      // 全池仍存在合适伙伴（同语或已过跨语窗），只是当前写手受限，绝不误判为落单转独行
+      if (sameLangAll.length || crossReadyAll.length) {
+        continue;
+      }
+
+      // 5.3 真正落单：按规则版本判定 10 分钟街坊邀约 / 30 分钟随缘兜底 / 45 分钟连独行保护
+      const poolWaitMs = now - aPoolSince;
+      if (a.rule_version >= 2) {
+        let prevOwnKind = a.prev_own_kind;
+        if (!prevOwnKind) {
+          const lastOwn = this.lastSettledOwnEncounter(a.pet_id);
+          prevOwnKind = lastOwn ? lastOwn.kind : 'none';
         }
-        // 2. 跨语兜底走“双语罗生门”：等过优先窗口即开放跨语言结伴（按进入公海时间算）
-        const crossWaitMs = this.config.crossLangWaitSec * 1000;
-        const aPoolSince = a.pool_entered_at ?? a.started_at;
-        const readyForCross = (now - aPoolSince >= crossWaitMs)
-          || partners.some((b) => now - (b.pool_entered_at ?? b.started_at) >= crossWaitMs);
-        if (readyForCross) {
-          return this.createEncounter(a, pickPartner(a, partners), worker, now, lockSec);
+        const prevWasSolo = prevOwnKind === 'solo';
+        const hasPriorOwn = prevOwnKind !== 'none';
+        if (a.solo_invite_rolled === 1 && hasPriorOwn && !prevWasSolo) {
+          if (poolWaitMs >= this.config.soloInviteWaitSec * 1000) {
+            return this.createEncounter(a, null, worker, now, lockSec, { soloReason: 'invite_lottery' });
+          }
+        }
+        const timeoutSec = prevWasSolo ? this.config.consecutiveSoloTimeoutSec : this.config.pairTimeoutSec;
+        if (poolWaitMs >= timeoutSec * 1000) {
+          return this.createEncounter(a, null, worker, now, lockSec, {
+            soloReason: prevWasSolo ? 'consecutive_solo_timeout' : 'pair_timeout',
+          });
+        }
+      } else {
+        if (
+          this.config.outingRulesMode === 'shadow'
+          && a.solo_invite_rolled === 1
+          && a.shadow_early_solo_at === null
+          && poolWaitMs >= this.config.soloInviteWaitSec * 1000
+        ) {
+          this.db.run(`UPDATE outings SET shadow_early_solo_at = ? WHERE outing_id = ?`, now, a.outing_id);
+        }
+        if (poolWaitMs >= this.config.pairTimeoutSec * 1000) {
+          return this.createEncounter(a, null, worker, now, lockSec, { soloReason: 'pair_timeout' });
         }
       }
-      const poolSince = a.pool_entered_at ?? a.started_at;
-      if (now - poolSince >= this.config.pairTimeoutSec * 1000) return this.createEncounter(a, null, worker, now, lockSec);
     }
     return null;
   }
@@ -970,24 +1096,35 @@ export class Engine {
     worker: WorkerRow,
     now: number,
     lockSec: number,
-    opts: { relation?: OutingRelation; inviteNote?: string | null } = {},
+    opts: { relation?: OutingRelation; inviteNote?: string | null; soloReason?: SoloReason } = {},
   ): JobRow {
     const db = this.db;
     const encounterId = newId('enc');
     const candidates = Math.max(1, Math.min(2, this.config.outlineCandidates));
     const relation: OutingRelation = b ? (opts.relation ?? 'random') : 'random';
+    const soloReason: SoloReason | null = b ? null : (opts.soloReason ?? (a.mode === 'solo' ? 'legacy_solo' : 'pair_timeout'));
     const ctx = b
-      ? buildPairContext(db, a, b, candidates, { relation, inviteNote: opts.inviteNote })
-      : buildSoloContext(db, a, worldQuotaLeft(db, WILD_QUOTA, this.config.wildItemsPerDay, now), candidates);
+      ? buildPairContext(db, a, b, candidates, {
+          relation,
+          inviteNote: opts.inviteNote,
+          sequelTriggerRate: this.config.sequelTriggerRate,
+        })
+      : buildSoloContext(db, a, worldQuotaLeft(db, WILD_QUOTA, this.config.wildItemsPerDay, now), candidates, {
+          soloReason: soloReason!,
+          sequelTriggerRate: this.config.sequelTriggerRate,
+        });
 
     db.run(
-      `INSERT INTO encounters (encounter_id, kind, lang, outing_relation, outing_a_id, outing_b_id, pet_a_id, pet_b_id, owner_a_uid, owner_b_uid,
-       npc_id, prompt_version, context_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      encounterId, ctx.kind, ctx.lang, relation, a.outing_id, b?.outing_id ?? null, a.pet_id, b?.pet_id ?? null, a.owner_uid,
-      b?.owner_uid ?? null, ctx.npc?.npc_id ?? null, PROMPT_VERSION, JSON.stringify(ctx), now,
+      `INSERT INTO encounters (encounter_id, kind, lang, outing_relation, solo_reason, story_seed_id, sequel_of_encounter_id, sequel_hook_id,
+        outing_a_id, outing_b_id, pet_a_id, pet_b_id, owner_a_uid, owner_b_uid, npc_id, prompt_version, context_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      encounterId, ctx.kind, ctx.lang, relation, soloReason,
+      ctx.story_seed?.seed_id ?? null, ctx.sequel_hook?.source_encounter_id ?? null, ctx.sequel_hook?.hook_id ?? null,
+      a.outing_id, b?.outing_id ?? null, a.pet_id, b?.pet_id ?? null, a.owner_uid, b?.owner_uid ?? null,
+      ctx.npc?.npc_id ?? null, PROMPT_VERSION, JSON.stringify(ctx), now,
     );
-    db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_a' WHERE outing_id = ?`, encounterId, a.outing_id);
-    if (b) db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_b' WHERE outing_id = ?`, encounterId, b.outing_id);
+    db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_a', claimed_at = ? WHERE outing_id = ?`, encounterId, now, a.outing_id);
+    if (b) db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_b', claimed_at = ? WHERE outing_id = ?`, encounterId, now, b.outing_id);
 
     const rewards = b ? PAIR_REWARDS : SOLO_REWARDS;
     let firstJobId: string;
@@ -1016,15 +1153,20 @@ export class Engine {
     const db = this.db;
     const encounterId = newId('enc');
     const candidates = Math.max(1, Math.min(2, this.config.outlineCandidates));
-    const ctx = buildGuestPairContext(db, a, targetPetId, candidates);
+    const ctx = buildGuestPairContext(db, a, targetPetId, candidates, {
+      sequelTriggerRate: this.config.sequelTriggerRate,
+    });
 
     db.run(
-      `INSERT INTO encounters (encounter_id, kind, lang, outing_relation, outing_a_id, outing_b_id, pet_a_id, pet_b_id, owner_a_uid, owner_b_uid,
-       npc_id, prompt_version, context_json, created_at) VALUES (?, ?, ?, 'friend_guest', ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-      encounterId, ctx.kind, ctx.lang, a.outing_id, a.pet_id, targetPetId, a.owner_uid, targetOwnerUid,
+      `INSERT INTO encounters (encounter_id, kind, lang, outing_relation, solo_reason, story_seed_id, sequel_of_encounter_id, sequel_hook_id,
+        outing_a_id, outing_b_id, pet_a_id, pet_b_id, owner_a_uid, owner_b_uid, npc_id, prompt_version, context_json, created_at)
+       VALUES (?, ?, ?, 'friend_guest', NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      encounterId, ctx.kind, ctx.lang,
+      ctx.story_seed?.seed_id ?? null, ctx.sequel_hook?.source_encounter_id ?? null, ctx.sequel_hook?.hook_id ?? null,
+      a.outing_id, a.pet_id, targetPetId, a.owner_uid, targetOwnerUid,
       PROMPT_VERSION, JSON.stringify(ctx), now,
     );
-    db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_a' WHERE outing_id = ?`, encounterId, a.outing_id);
+    db.run(`UPDATE outings SET status = 'in_encounter', encounter_id = ?, side = 'pet_a', claimed_at = ? WHERE outing_id = ?`, encounterId, now, a.outing_id);
 
     const rewards = PAIR_REWARDS;
     let firstJobId: string;
@@ -1294,6 +1436,127 @@ export class Engine {
       );
     }
 
+    // 短篇续篇线索结算（仅针对本人实际出门并成功结算的宠物；召回、失败与被请客客串均不消耗次数、不写入）
+    const createdHooks: Partial<Record<'pet_a' | 'pet_b', {
+      hook_id: string; seed_id: string; seed_title: string; key_detail: string; next_hint: string; friend_cue: string | null;
+    }>> = {};
+    {
+      const consumedHookId = ctx.sequel_hook?.hook_id ?? null;
+      const consumedSourceEncId = ctx.sequel_hook?.source_encounter_id ?? null;
+      const consumedSide = ctx.sequel_hook?.carrier_side ?? null;
+      const consumedArcStep = ctx.sequel_hook?.arc_step ?? 0;
+      if (consumedHookId) {
+        db.run(
+          `UPDATE pet_sequel_hooks SET status = 'consumed', consumed_encounter_id = ?, updated_at = ?
+           WHERE hook_id = ? AND status = 'active'`,
+          enc.encounter_id, now, consumedHookId,
+        );
+      }
+
+      const seedDef = storySeedById(ctx.story_seed?.seed_id ?? ctx.sequel_hook?.seed_id);
+      const activeSides: {
+        side: 'pet_a' | 'pet_b'; outing: OutingRow;
+        otherPetId: string | null; otherOwnerUid: string | null; otherPetName: string | null;
+      }[] = [
+        {
+          side: 'pet_a',
+          outing: outA,
+          otherPetId: enc.pet_b_id,
+          otherOwnerUid: enc.owner_b_uid,
+          otherPetName: ctx.pet_b?.name ?? null,
+        },
+      ];
+      if (!isGuest && outB) {
+        activeSides.push({
+          side: 'pet_b',
+          outing: outB,
+          otherPetId: enc.pet_a_id,
+          otherOwnerUid: enc.owner_a_uid,
+          otherPetName: ctx.pet_a.name,
+        });
+      }
+
+      for (const s of activeSides) {
+        const existing = activeSequelHook(db, s.outing.pet_id);
+        // 双方从同一场旧奇遇共生的成对线索，本次重逢续写后一并消费推进（避免另一方旧线索残留导致倒流）
+        const sameSourceExisting = Boolean(
+          consumedSourceEncId && existing && existing.source_encounter_id === consumedSourceEncId,
+        );
+        if (sameSourceExisting && existing) {
+          db.run(
+            `UPDATE pet_sequel_hooks SET status = 'consumed', consumed_encounter_id = ?, updated_at = ?
+             WHERE hook_id = ? AND status = 'active'`,
+            enc.encounter_id, now, existing.hook_id,
+          );
+        }
+        // 双人均有不同来源的独立线索时只演绎其中一条，另一条保留剩余机会不动
+        if (consumedHookId && consumedSide !== s.side && existing && !sameSourceExisting) {
+          continue;
+        }
+        // 未被本场消费的既有活跃线索：本人实际出门并结算消耗 1 次机会
+        if (existing && existing.hook_id !== consumedHookId && !sameSourceExisting) {
+          const left = existing.remaining_trips - 1;
+          if (left <= 0) {
+            db.run(`UPDATE pet_sequel_hooks SET remaining_trips = 0, status = 'expired', updated_at = ? WHERE hook_id = ?`, now, existing.hook_id);
+          } else {
+            db.run(`UPDATE pet_sequel_hooks SET remaining_trips = ?, updated_at = ? WHERE hook_id = ?`, left, now, existing.hook_id);
+            continue;
+          }
+        }
+        if (!seedDef) continue;
+        // 短篇三段路径（起步 → 续上 → 收口）：第 2 段收口完结后对参与本场的双方统一收口，不再续同一条
+        const effectiveConsumedStep = sameSourceExisting && existing
+          ? Math.max(consumedArcStep, existing.arc_step)
+          : consumedArcStep;
+        if (consumedHookId && effectiveConsumedStep >= 2) continue;
+
+        const nextStep = consumedHookId ? effectiveConsumedStep + 1 : 1;
+        const petLang = s.side === 'pet_a' ? ctx.pet_a.lang : (ctx.pet_b?.lang ?? ctx.lang);
+        const isCrossLangSide = s.side === 'pet_b' && petLang !== ctx.lang;
+        const rawClueA = memory.sequel_clue ?? null;
+        const rawClueB = memory.sequel_clue_b ?? null;
+        const sideClue = isCrossLangSide ? rawClueB : rawClueA;
+        // 尊重 LLM 返回 null（完整收口不强行造线索）；双语局若主线索存在但未单写 sequel_clue_b，则按 pet_b 母语用种子文案兜底
+        if (!sideClue && !(isCrossLangSide && rawClueA)) continue;
+
+        const clip = (v: string, max: number) => [...v].slice(0, max).join('');
+        const keyDetail = clip(sideClue?.key_detail?.trim() || seedDef.detail[petLang], 180);
+        const nextHint = clip(sideClue?.next_hint?.trim() || seedDef.default_next_hint[petLang], 180);
+        const rawFriendCue = sideClue
+          ? sideClue.friend_cue
+          : (rawClueA?.friend_cue?.trim() ? seedDef.default_friend_cue[petLang] : null);
+        const friendCue = enc.kind === 'pair' && !isGuest && rawFriendCue?.trim()
+          ? clip(rawFriendCue.trim(), LIMITS.inviteNote)
+          : null;
+        // 中性前情摘要：绝不混入私密约伴纸条
+        const summary = clip(keyDetail, 140);
+        const hookId = newId('hook');
+        db.run(`UPDATE pet_sequel_hooks SET status = 'replaced', updated_at = ? WHERE pet_id = ? AND status = 'active'`, now, s.outing.pet_id);
+        db.run(
+          `INSERT INTO pet_sequel_hooks (
+             hook_id, pet_id, owner_uid, source_encounter_id, seed_id, arc_step,
+             source_title, source_summary, key_detail, next_hint, preferred_npcs_json,
+             partner_pet_id, partner_owner_uid, partner_pet_name, friend_cue,
+             remaining_trips, status, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3, 'active', ?, ?)`,
+          hookId, s.outing.pet_id, s.outing.owner_uid, enc.encounter_id, seedDef.seed_id, nextStep,
+          outline.title, summary, keyDetail, nextHint, JSON.stringify(seedDef.preferred_npcs),
+          enc.kind === 'pair' && !isGuest ? s.otherPetId : null,
+          enc.kind === 'pair' && !isGuest ? s.otherOwnerUid : null,
+          enc.kind === 'pair' && !isGuest ? s.otherPetName : null,
+          friendCue, now, now,
+        );
+        createdHooks[s.side] = {
+          hook_id: hookId,
+          seed_id: seedDef.seed_id,
+          seed_title: seedDef.title[petLang],
+          key_detail: keyDetail,
+          next_hint: nextHint,
+          friend_cue: friendCue,
+        };
+      }
+    }
+
     // 地点传说
     const loc = db.get<{ lore_json: string; name: string; background: string }>(
       `SELECT lore_json, name, background FROM locations WHERE location_id = ?`, outline.location_id,
@@ -1302,15 +1565,29 @@ export class Engine {
     const locLore = [...safeJsonArray(loc.lore_json), lore.location_lore].slice(-20);
     db.run(`UPDATE locations SET lore_json = ? WHERE location_id = ?`, JSON.stringify(locLore), outline.location_id);
 
-    // 组装最终结果（保留双语元数据、好友关系标识与精修后的剧本、日记）
+    // 组装最终结果（保留双语元数据、好友关系标识、独行原因、跨场前情与精修后的剧本、日记）
     const result = {
       kind: enc.kind,
       lang: ctx.lang,
       bilingual_mode: ctx.bilingual_mode,
       outing_relation: enc.outing_relation,
+      solo_reason: ctx.solo_reason ?? enc.solo_reason ?? null,
+      reunion: Boolean(ctx.relationship && ctx.relationship.encounter_count >= 1),
       guest_mode: isGuest,
       title: outline.title,
       scene_card: outline.scene_card,
+      live_hook: outline.live_hook?.trim() || null,
+      story_seed: ctx.story_seed ? { seed_id: ctx.story_seed.seed_id, title: ctx.story_seed.title } : null,
+      sequel_from: ctx.sequel_hook
+        ? {
+            encounter_id: ctx.sequel_hook.source_encounter_id,
+            title: ctx.sequel_hook.source_title,
+            seed_id: ctx.sequel_hook.seed_id,
+            key_detail: ctx.sequel_hook.key_detail,
+            carrier_side: ctx.sequel_hook.carrier_side,
+          }
+        : null,
+      sequel_created: createdHooks,
       location: { location_id: outline.location_id, name: locDisplay.name, background: locDisplay.background },
       npc: ctx.npc ? { npc_id: ctx.npc.npc_id, name: ctx.npc.name } : null,
       pets: {
@@ -1459,6 +1736,119 @@ export class Engine {
       }
     }
     if (o.secret_id) db.run(`UPDATE secrets SET status = 'home' WHERE secret_id = ?`, o.secret_id);
+  }
+
+  /**
+   * 验收与灰度指标：分栏统计随缘、指定约伴、请客与旧版独行（按 outing_id 去重，解绑重入池不重复计入）。
+   * 随缘按有效入池单量统计结伴率、提前独行率、超时独行率、暗跑命中数与平均领单等待；
+   * 另统计好友赴约率、退款率与读完续篇后的次日再出门率。
+   */
+  outingMetrics() {
+    const db = this.db;
+    const pool = db.get<{
+      effective: number; paired: number; early_solo: number; timeout_solo: number;
+      shadow_early: number; refunded: number; avg_wait_ms: number | null;
+    }>(
+      `SELECT
+         COUNT(DISTINCT o.outing_id) AS effective,
+         SUM(CASE WHEN e.kind = 'pair' AND e.status = 'done' THEN 1 ELSE 0 END) AS paired,
+         SUM(CASE WHEN e.kind = 'solo' AND e.status = 'done' AND e.solo_reason = 'invite_lottery' THEN 1 ELSE 0 END) AS early_solo,
+         SUM(CASE WHEN e.kind = 'solo' AND e.status = 'done' AND e.solo_reason IN ('pair_timeout', 'consecutive_solo_timeout') THEN 1 ELSE 0 END) AS timeout_solo,
+         SUM(CASE WHEN o.shadow_early_solo_at IS NOT NULL THEN 1 ELSE 0 END) AS shadow_early,
+         SUM(CASE WHEN o.status = 'returned' AND (e.encounter_id IS NULL OR e.status = 'failed') THEN 1 ELSE 0 END) AS refunded,
+         AVG(CASE WHEN o.claimed_at IS NOT NULL AND o.first_pool_entered_at IS NOT NULL
+           THEN MAX(0, o.claimed_at - o.first_pool_entered_at) END) AS avg_wait_ms
+       FROM outings o
+       LEFT JOIN encounters e ON e.encounter_id = o.encounter_id
+       WHERE o.mode = 'pair' AND o.first_pool_entered_at IS NOT NULL`,
+    )!;
+    const inviteStats = db.get<{ total: number; accepted: number; declined: number; expired: number; cancelled: number }>(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+         SUM(CASE WHEN status = 'declined' THEN 1 ELSE 0 END) AS declined,
+         SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS expired,
+         SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
+       FROM outing_invites`,
+    )!;
+    const inviteOutings = db.get<{ total: number; refunded: number }>(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN o.status = 'returned' AND (e.encounter_id IS NULL OR e.status = 'failed') THEN 1 ELSE 0 END) AS refunded
+       FROM outings o LEFT JOIN encounters e ON e.encounter_id = o.encounter_id
+       WHERE o.origin_channel = 'friend_invite'`,
+    )!;
+    const guest = db.get<{ total: number; done: number; refunded: number }>(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN e.status = 'done' THEN 1 ELSE 0 END) AS done,
+         SUM(CASE WHEN o.status = 'returned' AND (e.encounter_id IS NULL OR e.status = 'failed') THEN 1 ELSE 0 END) AS refunded
+       FROM outings o LEFT JOIN encounters e ON e.encounter_id = o.encounter_id
+       WHERE o.origin_channel = 'friend_guest'`,
+    )!;
+    const legacySolo = db.get<{ total: number; done: number; refunded: number }>(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN e.status = 'done' THEN 1 ELSE 0 END) AS done,
+         SUM(CASE WHEN o.status = 'returned' AND (e.encounter_id IS NULL OR e.status = 'failed') THEN 1 ELSE 0 END) AS refunded
+       FROM outings o LEFT JOIN encounters e ON e.encounter_id = o.encounter_id
+       WHERE o.origin_channel = 'legacy_solo' OR o.mode = 'solo'`,
+    )!;
+    const sequelReads = db.all<{ uid: string; read_at: number }>(
+      `SELECT owner_a_uid AS uid, read_a_at AS read_at FROM encounters
+         WHERE sequel_of_encounter_id IS NOT NULL AND read_a_at IS NOT NULL
+       UNION ALL
+       SELECT owner_b_uid AS uid, read_b_at AS read_at FROM encounters
+         WHERE sequel_of_encounter_id IS NOT NULL AND owner_b_uid IS NOT NULL AND read_b_at IS NOT NULL`,
+    );
+    let sequelReturnedNextDay = 0;
+    const DAY_MS = 24 * 3600 * 1000;
+    for (const r of sequelReads) {
+      const next = db.get(
+        `SELECT 1 FROM outings WHERE owner_uid = ? AND started_at > ? AND started_at <= ? LIMIT 1`,
+        r.uid, r.read_at, r.read_at + 2 * DAY_MS,
+      );
+      if (next) sequelReturnedNextDay++;
+    }
+    const rate = (n: number, d: number) => (d > 0 ? n / d : 0);
+    return {
+      random_pool: {
+        effective_outings: pool.effective ?? 0,
+        paired: pool.paired ?? 0,
+        pair_rate: rate(pool.paired ?? 0, pool.effective ?? 0),
+        early_solo: pool.early_solo ?? 0,
+        early_solo_rate: rate(pool.early_solo ?? 0, pool.effective ?? 0),
+        timeout_solo: pool.timeout_solo ?? 0,
+        timeout_solo_rate: rate(pool.timeout_solo ?? 0, pool.effective ?? 0),
+        shadow_early_solo: pool.shadow_early ?? 0,
+        refunded: pool.refunded ?? 0,
+        refund_rate: rate(pool.refunded ?? 0, pool.effective ?? 0),
+        avg_claim_wait_sec: pool.avg_wait_ms != null ? Math.round(pool.avg_wait_ms / 1000) : null,
+      },
+      friend_invite: {
+        invites_total: inviteStats.total ?? 0,
+        accepted: inviteStats.accepted ?? 0,
+        accept_rate: rate(inviteStats.accepted ?? 0, inviteStats.total ?? 0),
+        declined: inviteStats.declined ?? 0,
+        expired: inviteStats.expired ?? 0,
+        cancelled: inviteStats.cancelled ?? 0,
+        outings_total: inviteOutings.total ?? 0,
+        refunded: inviteOutings.refunded ?? 0,
+        refund_rate: rate(inviteOutings.refunded ?? 0, inviteOutings.total ?? 0),
+      },
+      friend_guest: {
+        total: guest.total ?? 0,
+        done: guest.done ?? 0,
+        refunded: guest.refunded ?? 0,
+        refund_rate: rate(guest.refunded ?? 0, guest.total ?? 0),
+      },
+      legacy_solo: {
+        total: legacySolo.total ?? 0,
+        done: legacySolo.done ?? 0,
+        refunded: legacySolo.refunded ?? 0,
+      },
+      sequel: {
+        reads: sequelReads.length,
+        next_day_returned: sequelReturnedNextDay,
+        next_day_return_rate: rate(sequelReturnedNextDay, sequelReads.length),
+      },
+    };
   }
 
   notify(uid: string, kind: string, payload: unknown, now: number) {
