@@ -74,11 +74,19 @@ function checkOutline(o: OutlineOutput, ctx: StageContext, errors: string[]): Ou
     } else if (o.trade.happened) {
       const aIds = e.pet_a.items.map((i) => i.item_id);
       const bIds = e.pet_b!.items.map((i) => i.item_id);
-      if (!o.trade.a_gives_item_id || !aIds.includes(o.trade.a_gives_item_id)) {
-        errors.push(errMsg(lang, 'a_gives_item_id 必须是 pet_a 随身物品的 id', 'a_gives_item_id must match one of pet_a carried items'));
-      }
-      if (!o.trade.b_gives_item_id || !bIds.includes(o.trade.b_gives_item_id)) {
-        errors.push(errMsg(lang, 'b_gives_item_id 必须是 pet_b 随身物品的 id', 'b_gives_item_id must match one of pet_b carried items'));
+      if (e.guest_mode || aIds.length === 0 || bIds.length === 0) {
+        errors.push(errMsg(
+          lang,
+          '本场至少有一方空手出门（或为好友敲门客串兜风），不能交换随身物品，请将 trade.happened 设为 false',
+          'Cannot swap carried items when a pet is empty-handed or on a guest hangout; set trade.happened to false',
+        ));
+      } else {
+        if (!o.trade.a_gives_item_id || !aIds.includes(o.trade.a_gives_item_id)) {
+          errors.push(errMsg(lang, 'a_gives_item_id 必须是 pet_a 随身物品的 id', 'a_gives_item_id must match one of pet_a carried items'));
+        }
+        if (!o.trade.b_gives_item_id || !bIds.includes(o.trade.b_gives_item_id)) {
+          errors.push(errMsg(lang, 'b_gives_item_id 必须是 pet_b 随身物品的 id', 'b_gives_item_id must match one of pet_b carried items'));
+        }
       }
     } else {
       o.trade.a_gives_item_id = null;

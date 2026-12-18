@@ -151,7 +151,9 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string): Mcp
       worker.owner_uid, dayStart,
     )?.s ?? 0;
     const pending = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'`)!.n;
-    const waiting = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM outings WHERE status = 'waiting'`)!.n;
+    const waiting = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM outings WHERE status = 'waiting' AND (target_mode IS NULL OR target_mode != 'invite_wait')`,
+    )!.n;
     const used = engine.recentClaims(worker, now - 3600_000);
     return { w, totalDone, todayDone, userGrains: user?.food_grains ?? 0, todayGrains, pending, waiting, used };
   };

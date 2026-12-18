@@ -28,6 +28,7 @@ export const FIELD_LABELS: Record<Lang, Record<string, string>> = {
     wish: '心愿',
     secret: '八卦',
     tip: '临行叮嘱',
+    invite_note: '约伴纸条',
   },
   en: {
     nickname: 'Nickname',
@@ -40,5 +41,6 @@ export const FIELD_LABELS: Record<Lang, Record<string, string>> = {
     wish: 'Wish',
     secret: 'Gossip note',
     tip: 'Parting tip',
+    invite_note: 'Invite note',
   },
 };

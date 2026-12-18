@@ -11,6 +11,7 @@ export type ModalRoute =
   | 'menu'
   | 'outing'
   | 'diary'
+  | 'friends'
   | 'items'
   | 'board'
   | 'contribute'
@@ -64,6 +65,15 @@ export function StarMenuModal({
       sub: p('小剧场与日记', 'Shows & diaries'),
       icon: 'book',
       tone: 'sky',
+    },
+    {
+      route: 'friends',
+      name: p('街坊好友', 'Neighbors'),
+      sub: p('串门与约伴', 'Visit & hangout'),
+      icon: 'friends',
+      tone: 'mint',
+      badge: me.pending_friends > 0 ? (me.pending_friends > 99 ? '99+' : me.pending_friends) : undefined,
+      badgeTone: 'coral',
     },
     {
       route: 'items',

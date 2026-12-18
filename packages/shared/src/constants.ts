@@ -26,6 +26,34 @@ export const DAILY_JOB_EARN_CAP_GRAINS = 1000;
 export const OUTING_MODES = ['pair', 'solo'] as const;
 export type OutingMode = (typeof OUTING_MODES)[number];
 export const OUTING_COST_GRAINS: Record<OutingMode, number> = { pair: 100, solo: 100 };
+/** 敲门请客兜风（离线客串）：发起方全额支付 2 份干粮（200 粒），复用完整双视角流水线。 */
+export const GUEST_OUTING_COST_GRAINS = 200;
+/** 同对好友每日指定出行（约伴 + 请客合计）上限。 */
+export const FRIEND_PAIR_OUTINGS_PER_DAY = 2;
+/** 每人每日最多被好友离线客串拉出门的次数。 */
+export const GUEST_OUTINGS_RECEIVED_PER_DAY = 3;
+
+export const OUTING_RELATIONS = ['random', 'friend_invite', 'friend_guest'] as const;
+export type OutingRelation = (typeof OUTING_RELATIONS)[number];
+
+export const FOOTPRINT_STICKERS = ['paw', 'fish', 'melon', 'star'] as const;
+export type FootprintSticker = (typeof FOOTPRINT_STICKERS)[number];
+
+export const ROOM_VISIBILITIES = ['friends_only', 'met', 'public', 'private'] as const;
+export type RoomVisibility = (typeof ROOM_VISIBILITIES)[number];
+
+/** 6 位防混淆小屋门牌号字符表（不含 0/O/1/I/L）。 */
+export const HOUSE_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+export const HOUSE_CODE_LEN = 6;
+
+export function normalizeHouseCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, '').toUpperCase();
+}
+
+export function formatHouseCode(code: string): string {
+  const clean = normalizeHouseCode(code);
+  return clean.length === 6 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean;
+}
 
 /** 方案三精酿流水线工序：双大纲竞优 → 串行分幕 → 去 AI 味润色 → 双语日记 → 日记润色 → 传说小剧场 → 审稿 → 记忆与语感演化。 */
 export const STAGES = [
@@ -189,5 +217,6 @@ export const LIMITS = {
   wish: 80,
   secret: 240,
   tip: 80,
+  inviteNote: 60,
   uploadBytes: 1024 * 1024,
 } as const;

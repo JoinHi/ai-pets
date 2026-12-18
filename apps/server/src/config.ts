@@ -13,6 +13,8 @@ export interface Config {
   minWanderSec: number;
   /** 结伴出门超过这么久还没配上对，转为独行奇遇。 */
   pairTimeoutSec: number;
+  /** 双向约伴纸条默认等待好友应约的时长（秒，默认 6 小时）。 */
+  friendWaitSec: number;
   /** 出门后一直没写手动笔，或故事停在半路没人接，超过这么久就自动回家并退干粮（应大于 pairTimeoutSec）。 */
   outingTimeoutSec: number;
   /** 结伴配对时等待同语言伙伴的优先窗口（秒）；超时后启用跨语言兜底“双语罗生门”。 */
@@ -78,6 +80,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     dataDir: path.resolve(process.env.DATA_DIR ?? path.join(root, 'data')),
     minWanderSec: num('MIN_WANDER_SEC', 0),
     pairTimeoutSec: num('PAIR_TIMEOUT_SEC', 12 * 3600),
+    friendWaitSec: num('FRIEND_WAIT_SEC', 6 * 3600),
     outingTimeoutSec: num('OUTING_TIMEOUT_SEC', 24 * 3600),
     crossLangWaitSec: num('CROSS_LANG_WAIT_SEC', 120),
     outlineCandidates: Math.max(1, Math.min(2, num('OUTLINE_CANDIDATES', 2))),

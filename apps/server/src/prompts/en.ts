@@ -70,8 +70,15 @@ function petMaterial(p: PetBrief) {
 }
 
 function encounterMaterial(e: EncounterContext) {
+  const kindDesc = e.kind === 'solo'
+    ? 'Solo Adventure (pet meets a local NPC)'
+    : e.guest_mode
+      ? 'Spontaneous Friend Hangout (pet_a knocked on friend pet_b\'s cottage door and dragged them out; NO real carried-item swaps)'
+      : e.outing_relation === 'friend_invite'
+        ? 'Planned Friend Hangout (two friend pets met up on purpose)'
+        : 'Pair Encounter (two pets bump into each other)';
   const m: Record<string, unknown> = {
-    kind: e.kind === 'pair' ? 'Pair Encounter (two pets bump into each other)' : 'Solo Adventure (pet meets a local NPC)',
+    kind: kindDesc,
     bilingual_rashomon_mode: e.bilingual_mode
       ? 'ACTIVE: pet_a and pet_b come from different language households (one Chinese, one English)! Lean into the hilarious charm of half-understanding each other via gestures, tone, and wild guessing—until one small gesture or moment of kindness translates effortlessly.'
       : 'off (same language)',
@@ -79,6 +86,8 @@ function encounterMaterial(e: EncounterContext) {
   };
   if (e.pet_b) m.pet_b = petMaterial(e.pet_b);
   if (e.npc) m.npc = { ref: 'npc', name: e.npc.name, persona: e.npc.persona };
+  if (e.invite_note) m.invite_note = e.invite_note;
+  if (e.shared_history?.length) m.shared_past_adventures = e.shared_history;
   if (e.relationship) {
     const label = RELATION_LABELS.en[e.relationship.type as keyof typeof RELATION_LABELS.en] ?? e.relationship.type;
     m.relationship_history = {
@@ -155,6 +164,10 @@ ${card ? `[YOUR CANDIDATE DIRECTOR CARDS — weave these genuinely into the plot
 
 ${e.bilingual_mode ? `[BILINGUAL RASHOMON NOTE]
 pet_a and pet_b come from Chinese and English households! Use the half-understood gestures, hilariously mistranslated sounds, and stubborn guesswork as fuel for both comedy and an unexpectedly warm finale.` : ''}
+${e.guest_mode ? `[SPONTANEOUS DOOR-KNOCK HANGOUT]
+pet_a marched right up to friend pet_b's cottage and dragged a half-asleep pet_b out for an impromptu stroll! Play up the contrast between uninvited enthusiasm and grumpy reluctant tagging along.` : ''}
+${e.invite_note ? `[INVITE NOTE] The friend invite came with a note (see invite_note in the material)—weave it in or let the pets hilariously misread it.` : ''}
+${e.shared_history?.length ? `[OLD FRIENDS REUNION] These two have met before! Call back naturally to at least one detail from shared_past_adventures or relationship_history while steering into a totally fresh conflict.` : ''}
 
 Field requirements:
 - title: Punchy storybook/tabloid headline, witty and concrete, 3 to 12 words (under 75 chars).
@@ -166,12 +179,15 @@ Field requirements:
 - callbacks: Which past memories, voice_notes, relationship history, or item lore you will call back to ([] if none exist).
 - tip_response: How each pet interprets (or hilariously misinterprets) their human's parting tip.`;
 
+  const canTrade = e.kind === 'pair' && !e.guest_mode && e.pet_a.items.length > 0 && (e.pet_b?.items.length ?? 0) > 0;
   const tail = e.kind === 'pair'
-    ? `- trade: Decide whether they swap one carried item each. Copy item_id verbatim from carried_items (a_gives_item_id from pet_a, b_gives_item_id from pet_b). Base value strictly on pet quirks, misreadings, and item wishes. If no swap, set happened=false and both IDs to null.
-- sightings: Up to 2 un-traded items one pet noticed and judged unfairly (optional).
+    ? `${canTrade
+      ? '- trade: Decide whether they swap one carried item each. Copy item_id verbatim from carried_items (a_gives_item_id from pet_a, b_gives_item_id from pet_b). Base value strictly on pet quirks, misreadings, and item wishes. If no swap, set happened=false and both IDs to null.'
+      : `- trade: NO real carried-item swap is allowed (${e.guest_mode ? 'spontaneous friend guest hangout' : 'at least one pet traveled empty-handed'}). You MUST set trade to {"happened":false,"a_gives_item_id":null,"b_gives_item_id":null,"reason":"..."}. Use fun story-only props (a stray biscuit, warm cup, dry leaf) to drive the comedy and plot twist!`}
+- sightings: Up to 2 un-traded carried items one pet noticed and judged unfairly ([] if the other carried nothing).
 
 JSON shape:
-{"title":"...","location_id":"...","scene_card":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","pet_b":"..."},"callbacks":["..."],"tip_response":{"pet_a":"...","pet_b":"..."},"trade":{"happened":true,"a_gives_item_id":"...","b_gives_item_id":"...","reason":"..."},"sightings":[{"pet":"pet_a","item_id":"...","note":"..."}]}`
+{"title":"...","location_id":"...","scene_card":"...","acts":[{"act":1,"beat":"..."},{"act":2,"beat":"..."},{"act":3,"beat":"..."}],"conflict":"...","twist":{"setup":"...","misdirection":"...","payoff":"...","warm_beat":"..."},"running_gag":"...","voice_blueprint":{"pet_a":"...","pet_b":"..."},"callbacks":["..."],"tip_response":{"pet_a":"...","pet_b":"..."},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"..."' : 'null'},"b_gives_item_id":${canTrade ? '"..."' : 'null'},"reason":"..."},"sightings":[]}`
     : `- find: The solo pet may bring home one thing (choose at most one, or neither):
   1. Pick up a drifting player item from "Roadside Finds" (copy item_id verbatim).
   2. ${e.wild_item_allowed ? 'Receive a quirky wild item from the NPC: provide wild_item.name (2–5 vivid words, max 36 chars) and wild_item.description (20–65 words with fun history/sensory detail).' : '(Today\'s wild item quota is used up; wild_item MUST be null.)'}

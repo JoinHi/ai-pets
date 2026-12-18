@@ -2,21 +2,37 @@
 // 支持双语罗生门标识与方案三 7 维度审稿徽章。
 
 import { useEffect, useState } from 'react';
-import { formatFood, SOCIAL_REWARD_GRAINS, type DiaryOutput, type Lang, type PlaybackStep, type SceneOutput } from '@pets/shared';
-import { api } from '../api.ts';
+import {
+  RELATION_LABELS, SOCIAL_REWARD_GRAINS, formatFood,
+  type DiaryOutput, type Lang, type OutingRelation, type PlaybackStep, type RelationType, type SceneOutput,
+} from '@pets/shared';
+import { api, type FriendshipRelation } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
-import { defaultSprite } from '../pixel.ts';
+import { defaultSprite, spriteUrl } from '../pixel.ts';
 import { Playback } from './Playback.tsx';
 import { Modal } from './Modal.tsx';
 import { Icon, type IconName } from './Icon.tsx';
 
 type Side = 'pet_a' | 'pet_b';
 
+interface EncounterCompanion {
+  uid: string;
+  nickname: string;
+  pet_id: string;
+  pet_name: string;
+  pixel_icon_url: string | null;
+  friendship: FriendshipRelation;
+  can_visit_room: boolean;
+  relationship: { type: string; encounter_count: number } | null;
+}
+
 interface EncounterView {
   encounter_id: string;
   kind: 'pair' | 'solo';
   lang?: Lang;
   bilingual_mode?: boolean;
+  outing_relation?: OutingRelation;
+  guest_mode?: boolean;
   title: string;
   scene_card: string;
   location: { name: string; background: string };
@@ -35,24 +51,62 @@ interface EncounterView {
   playback: { duration_sec: number; steps: PlaybackStep[] };
   review: { scores: Record<string, number>; notes: string };
   viewer: { role: 'owner' | 'preview'; side: Side | null; rating: string | null };
+  companion?: EncounterCompanion | null;
   icons: Record<string, string | null>;
   item_names: Record<string, string>;
 }
 
-export function EncounterModal({ encounterId, onClose }: { encounterId: string; onClose: () => void }) {
+export function EncounterModal({
+  encounterId,
+  onClose,
+  onVisitRoom,
+  onPlanOutingWith,
+  notify,
+}: {
+  encounterId: string;
+  onClose: () => void;
+  onVisitRoom?: (uid: string) => void;
+  onPlanOutingWith?: (uid: string) => void;
+  notify?: (m: string) => void;
+}) {
   const { lang, p } = useI18n();
   const [enc, setEnc] = useState<EncounterView | null>(null);
   const [layer, setLayer] = useState<'show' | 'diary' | 'archive'>('show');
   const [error, setError] = useState<string | null>(null);
   const [rated, setRated] = useState<string | null>(null);
   const [earned, setEarned] = useState(0);
+  const [friendBusy, setFriendBusy] = useState(false);
+
+  const reload = () => api.get<EncounterView>(`/api/encounters/${encounterId}`).then(
+    (e) => { setEnc(e); setRated(e.viewer.rating); },
+    (e) => setError(e.message),
+  );
 
   useEffect(() => {
-    api.get<EncounterView>(`/api/encounters/${encounterId}`).then(
-      (e) => { setEnc(e); setRated(e.viewer.rating); },
-      (e) => setError(e.message),
-    );
+    void reload();
   }, [encounterId]);
+
+  async function befriendCompanion() {
+    if (!enc?.companion) return;
+    setFriendBusy(true);
+    setError(null);
+    try {
+      if (enc.companion.friendship === 'pending_in') {
+        await api.post(`/api/friends/requests/${enc.companion.uid}/accept`);
+        notify?.(p(`已与 ${enc.companion.pet_name} 结为街坊好友！`, `You are now friends with ${enc.companion.pet_name}!`));
+      } else {
+        const res = await api.post<{ auto_accepted?: boolean }>('/api/friends/requests', { encounter_id: enc.encounter_id });
+        notify?.(res.auto_accepted
+          ? p(`对方正好也在申请你，已结为街坊好友！`, 'Mutual request—you are now friends!')
+          : p(`已向 ${enc.companion.pet_name}（${enc.companion.nickname}）寄出结缘申请！`, `Sent a friend request to ${enc.companion.pet_name}!`));
+      }
+      await reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setFriendBusy(false);
+    }
+  }
 
   async function rate(value: 'great' | 'meh') {
     try {
@@ -144,6 +198,18 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
             <p className="hint" style={{ marginBottom: 12 }}>
               <span className="tag lavender" style={{ marginLeft: 0, marginRight: 6 }}>{p('写手抢先看', 'Writer Preview')}</span>
               {p('你参与创作了这场奇遇，可以比宠物主人更早读到完整故事！', 'You helped craft this story, so you get an early peek before the pets get home!')}
+            </p>
+          )}
+          {enc.guest_mode && (
+            <p className="hint" style={{ marginBottom: 12 }}>
+              <span className="tag mint" style={{ marginLeft: 0, marginRight: 6 }}>{p('好友敲门请客兜风', 'Friend Guest Stroll')}</span>
+              {p('这场奇遇由好友全额请客敲门发起，不交换真实物品，双方宠物照样闹出满篇好戏！', 'Sponsored as a spontaneous door-knock hangout—no real item swaps, pure story chaos!')}
+            </p>
+          )}
+          {!enc.guest_mode && enc.outing_relation === 'friend_invite' && (
+            <p className="hint" style={{ marginBottom: 12 }}>
+              <span className="tag" style={{ marginLeft: 0, marginRight: 6 }}>{p('好友双向约伴', 'Planned Friend Hangout')}</span>
+              {p('两只街坊好友按约伴纸条碰头出发的专属奇遇。', 'A planned hangout between two neighborhood friends.')}
             </p>
           )}
           {enc.bilingual_mode && (
@@ -258,6 +324,54 @@ export function EncounterModal({ encounterId, onClose }: { encounterId: string; 
                   <span className="score-pill">{p('反转温度', 'Twist & Heart')}<b>{enc.review.scores.twist_and_warmth}</b></span>
                 )}
                 <span className="score-pill">{p('回忆呼应', 'Callbacks')}<b>{enc.review.scores.callbacks}</b></span>
+              </div>
+            </div>
+          )}
+
+          {enc.companion && (layer === 'show' || layer === 'diary') && (
+            <div className="companion-card">
+              <span className="pick-pedestal" style={{ width: 46, height: 46, borderRadius: 14, flex: 'none', background: 'var(--oat)', display: 'grid', placeItems: 'center' }}>
+                <img src={spriteUrl(enc.companion, enc.companion.pet_id, 'pet')} width={34} height={34} className="px" alt={enc.companion.pet_name} />
+              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="title">
+                  {p(`同行伙伴：${enc.companion.pet_name}`, `Companion: ${enc.companion.pet_name}`)}
+                  <span className="meta" style={{ marginLeft: 6 }}>({enc.companion.nickname})</span>
+                </div>
+                {enc.companion.relationship && (
+                  <div style={{ marginTop: 3 }}>
+                    <span className="tag lavender" style={{ marginLeft: 0 }}>
+                      {RELATION_LABELS[lang][enc.companion.relationship.type as RelationType] ?? enc.companion.relationship.type}
+                      {' · '}
+                      {p(`共游 ${enc.companion.relationship.encounter_count} 次`, `${enc.companion.relationship.encounter_count} trips`)}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="friend-card-actions">
+                {enc.companion.can_visit_room && onVisitRoom && (
+                  <button type="button" className="btn ghost small" onClick={() => onVisitRoom(enc.companion!.uid)}>
+                    <Icon name="home" size={14} /> {p('去串门', 'Visit')}
+                  </button>
+                )}
+                {enc.companion.friendship === 'none' && (
+                  <button type="button" className="btn small" disabled={friendBusy} onClick={() => void befriendCompanion()}>
+                    <Icon name="friends" size={14} /> {p('结为街坊好友', 'Add Friend')}
+                  </button>
+                )}
+                {enc.companion.friendship === 'pending_in' && (
+                  <button type="button" className="btn mint small" disabled={friendBusy} onClick={() => void befriendCompanion()}>
+                    {p('同意成为好友', 'Accept Friend')}
+                  </button>
+                )}
+                {enc.companion.friendship === 'pending_out' && (
+                  <span className="tag">{p('已发结缘申请', 'Request Sent')}</span>
+                )}
+                {enc.companion.friendship === 'friends' && onPlanOutingWith && (
+                  <button type="button" className="btn small" onClick={() => { onClose(); onPlanOutingWith(enc.companion!.uid); }}>
+                    <Icon name="door" size={14} /> {p('再约出门', 'Hang Out Again')}
+                  </button>
+                )}
               </div>
             </div>
           )}

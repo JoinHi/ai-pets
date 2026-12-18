@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { randomBytes, createHash } from 'node:crypto';
-import { normalizeRelationType } from '@pets/shared';
+import { HOUSE_CODE_ALPHABET, HOUSE_CODE_LEN, normalizeRelationType } from '@pets/shared';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -330,6 +330,62 @@ CREATE TABLE IF NOT EXISTS world_quota (
   used INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, kind)
 );
+
+-- 好友关系与申请（不含拉黑，拉黑独立存 user_blocks 避免双边冲突）
+CREATE TABLE IF NOT EXISTS friendships (
+  user_low TEXT NOT NULL,
+  user_high TEXT NOT NULL,
+  status TEXT NOT NULL,                                   -- pending / accepted
+  initiator_uid TEXT NOT NULL,
+  source_encounter_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_low, user_high)
+);
+CREATE INDEX IF NOT EXISTS idx_friendships_low ON friendships(user_low, status);
+CREATE INDEX IF NOT EXISTS idx_friendships_high ON friendships(user_high, status);
+
+-- 单向拉黑表
+CREATE TABLE IF NOT EXISTS user_blocks (
+  blocker_uid TEXT NOT NULL,
+  blocked_uid TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (blocker_uid, blocked_uid)
+);
+CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON user_blocks(blocked_uid);
+
+-- 双向约伴纸条
+CREATE TABLE IF NOT EXISTS outing_invites (
+  invite_id TEXT PRIMARY KEY,
+  from_uid TEXT NOT NULL,
+  to_uid TEXT NOT NULL,
+  from_pet_id TEXT NOT NULL,
+  to_pet_id TEXT NOT NULL,
+  from_outing_id TEXT NOT NULL,
+  to_outing_id TEXT,
+  note TEXT,
+  fallback_to_public INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'pending',                 -- pending / accepted / declined / expired / cancelled
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_invites_to ON outing_invites(to_uid, status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_invites_from ON outing_invites(from_uid, status);
+CREATE INDEX IF NOT EXISTS idx_invites_status_exp ON outing_invites(status, expires_at);
+
+-- 串门访客脚印/像素贴纸（每人每日对同一小屋限留 1 个）
+CREATE TABLE IF NOT EXISTS room_footprints (
+  footprint_id TEXT PRIMARY KEY,
+  host_uid TEXT NOT NULL,
+  visitor_uid TEXT NOT NULL,
+  visitor_pet_id TEXT,
+  sticker TEXT NOT NULL,                                  -- paw / fish / melon / star
+  day TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(host_uid, visitor_uid, day)
+);
+CREATE INDEX IF NOT EXISTS idx_footprints_host ON room_footprints(host_uid, created_at DESC);
 `;
 
 export type Row = Record<string, SQLInputValue>;
@@ -345,7 +401,7 @@ export class Db {
     this.migrate();
   }
 
-  /** 给旧数据库补上后来新增的列，并将旧版中文关系类型归一为语言无关的规范键名。 */
+  /** 给旧数据库补上后来新增的列、回填门牌号、建立新列索引，并将旧版中文关系类型归一为规范键名。 */
   private migrate() {
     const add: [string, string, string][] = [
       ['jobs', 'submit_tries', 'INTEGER NOT NULL DEFAULT 0'],
@@ -353,11 +409,39 @@ export class Db {
       ['pets', 'voice_notes_json', "TEXT NOT NULL DEFAULT '[]'"],
       ['outings', 'lang', "TEXT NOT NULL DEFAULT 'zh'"],
       ['encounters', 'lang', "TEXT NOT NULL DEFAULT 'zh'"],
+      ['users', 'house_code', 'TEXT'],
+      ['users', 'room_visibility', "TEXT NOT NULL DEFAULT 'friends_only'"],
+      ['users', 'allow_guest_outing', 'INTEGER NOT NULL DEFAULT 1'],
+      ['users', 'last_lang', "TEXT NOT NULL DEFAULT 'zh'"],
+      ['outings', 'target_pet_id', 'TEXT'],
+      ['outings', 'target_mode', 'TEXT'],
+      ['outings', 'target_outing_id', 'TEXT'],
+      ['outings', 'target_deadline_at', 'INTEGER'],
+      ['outings', 'pool_entered_at', 'INTEGER'],
+      ['outings', 'paired_at', 'INTEGER'],
+      ['outings', 'fallback_to_public', 'INTEGER NOT NULL DEFAULT 1'],
+      ['outings', 'free_recall', 'INTEGER NOT NULL DEFAULT 0'],
+      ['outings', 'invite_id', 'TEXT'],
+      ['encounters', 'outing_relation', "TEXT NOT NULL DEFAULT 'random'"],
     ];
     for (const [table, column, type] of add) {
       const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
       if (!cols.includes(column)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
+    // 先补齐老用户的 6 位防混淆门牌号，再建唯一索引
+    const needCodes = this.all<{ uid: string }>(`SELECT uid FROM users WHERE is_system = 0 AND house_code IS NULL`);
+    if (needCodes.length) {
+      this.tx(() => {
+        for (const u of needCodes) {
+          this.run(`UPDATE users SET house_code = ? WHERE uid = ?`, generateHouseCode(this), u.uid);
+        }
+      });
+    }
+    this.raw.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_house_code ON users(house_code) WHERE house_code IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_outings_target ON outings(status, target_mode, target_deadline_at);
+      CREATE INDEX IF NOT EXISTS idx_encounters_owner_b ON encounters(owner_b_uid, status, finished_at DESC);
+    `);
     const rels = this.all<{ pet_low: string; pet_high: string; type: string }>(
       `SELECT pet_low, pet_high, type FROM relationships`,
     );
@@ -420,4 +504,21 @@ export function hashToken(token: string): string {
 
 export function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** 生成 6 位防混淆且全库唯一的门牌号。 */
+export function generateHouseCode(db: Db): string {
+  for (let tries = 0; tries < 32; tries++) {
+    const bytes = randomBytes(HOUSE_CODE_LEN);
+    let code = '';
+    for (let i = 0; i < HOUSE_CODE_LEN; i++) {
+      code += HOUSE_CODE_ALPHABET[bytes[i]! % HOUSE_CODE_ALPHABET.length]!;
+    }
+    if (!db.get(`SELECT 1 FROM users WHERE house_code = ?`, code)) return code;
+  }
+  throw new Error('Failed to generate unique house code');
+}
+
+export function pairKey(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
 }

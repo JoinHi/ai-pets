@@ -1,6 +1,6 @@
 import { SIGNUP_GRAINS, type Lang } from '@pets/shared';
 import type { Config, Mode } from './config.ts';
-import { hashToken, newId, newToken, type Db } from './db.ts';
+import { hashToken, newId, newToken, generateHouseCode, type Db } from './db.ts';
 import { addGrains, HttpError } from './economy.ts';
 import { pickText } from './serverI18n.ts';
 
@@ -49,8 +49,11 @@ export function enroll(db: Db, config: Config, lang: Lang, nickname: string, cod
     }
     const uid = newId('u');
     const token = identity ? null : newToken();
-    db.run('INSERT INTO users(uid,nickname,token_hash,created_at,last_active_at) VALUES(?,?,?,?,?)',
-      uid, nickname, token && hashToken(token), now, now);
+    const houseCode = generateHouseCode(db);
+    db.run(
+      'INSERT INTO users(uid,nickname,token_hash,house_code,last_lang,created_at,last_active_at) VALUES(?,?,?,?,?,?,?)',
+      uid, nickname, token && hashToken(token), houseCode, lang, now, now,
+    );
     if (needsInvite(mode, identity, config.minTrust)) {
       const result = db.run(`UPDATE invite_codes SET used_at=?,used_by=?
         WHERE code_hash=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?

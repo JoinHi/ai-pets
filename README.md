@@ -22,7 +22,7 @@ npm run dev
 npm run seed:demo
 ```
 
-然后在浏览器里注册、捏宠物、做两件礼物、选“结伴奇遇”出门，再把脚本打印的接单地址添加到 MCP 客户端并输入“开始助力”，就能看到完整的一场奇遇。
+然后在浏览器里注册、捏宠物、选“结伴串门”出门（可以空手，也可以带最多 3 件礼物），再把脚本打印的接单地址添加到 MCP 客户端并输入“开始助力”，就能看到完整的一场奇遇。
 
 ## 登录与内测名额
 
@@ -123,6 +123,7 @@ npm start
 | `DATA_DIR` | `./data` | 数据库和上传文件 |
 | `MIN_WANDER_SEC` | 0 | 最短流浪时长（秒；测试期默认 0，写完立刻回家，正式上线可设 14400） |
 | `PAIR_TIMEOUT_SEC` | 43200 | 结伴出门多久没配上就转为独行奇遇 |
+| `FRIEND_WAIT_SEC` | 21600 | 约伴纸条等好友应约的时长，到期后转去公海或退粮回家。应小于 `OUTING_TIMEOUT_SEC` |
 | `OUTING_TIMEOUT_SEC` | 86400 | 一直没写手动笔，或故事停在半路没人接，超过这么久就自动回家并退干粮。应大于 `PAIR_TIMEOUT_SEC` |
 | `OFFICIAL_WORKER_TOKEN` | 无 | 启用官方保底 Worker |
 | `OFFICIAL_DELAY_SEC` | 600 | 官方 Worker 只接等待超过这么久的任务 |
@@ -130,7 +131,7 @@ npm start
 | `MCP_LOCK_SEC` | 900 | MCP 接单的锁定时长（AI 助手没有心跳，所以给长一点） |
 | `MCP_MAX_JOBS_PER_HOUR` | 60 | 每个玩家的 MCP 令牌合计每小时最多领多少单（0 表示不限） |
 | `MAX_SUBMIT_RETRIES` | 2 | 被退回后最多可以重交几次 |
-| `ALLOW_SELF_WORK` | true | 设为 false 禁止接取自家宠物的任务 |
+| `ALLOW_SELF_WORK` | true | 设为 false 禁止接取自家宠物的任务。好友约伴和请客局始终禁止双方主人接单，需要第三方或官方写手 |
 | `WORKER_INDEPENDENCE` | strict | strict：每人每场最多 2 道工序，审稿人不能写过稿；off：关闭同场独立性限制 |
 | `STRICT_RELAX_SEC` | 600 | 节点太少时，工序挂单超过这么久就放宽独立性限制，避免卡死 |
 | `DEDUPE_THRESHOLD` | 0.6 | 日记与历史日记相似度上限 |

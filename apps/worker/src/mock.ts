@@ -175,7 +175,7 @@ export function mockOutput(job: JobPayload): unknown {
 
       if (e.kind === 'pair') {
         const b = e.pet_b!;
-        const happened = a.items.length > 0 && b.items.length > 0;
+        const happened = !e.guest_mode && a.items.length > 0 && b.items.length > 0;
         return {
           ...base,
           trade: {

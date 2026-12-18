@@ -2,10 +2,16 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE } from '@pets/shared';
-import { api, type Room } from '../api.ts';
+import { api, type Item, type Outing, type Pet, type Room } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
 import { Icon } from './Icon.tsx';
+
+export interface RoomStageData {
+  pet: (Omit<Pet, 'hidden_obsession'> & { hidden_obsession?: string }) | null;
+  items: Item[];
+  outing: Pick<Outing, 'status' | 'mode'> & Partial<Outing> | null;
+}
 
 interface Placed {
   kind: 'pet' | 'item';
@@ -18,12 +24,19 @@ interface Placed {
   treasured?: boolean;
 }
 
-function useStageScale() {
-  const [scale, setScale] = useState(2);
+function useStageScale(compact: boolean) {
+  const [scale, setScale] = useState(compact ? 1.5 : 2);
   useLayoutEffect(() => {
     const update = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      if (compact) {
+        const availW = Math.min(vw - 88, 660);
+        const availH = Math.min(vh * 0.42, 360);
+        const fit = Math.min(availW / ROOM_WIDTH, availH / ROOM_HEIGHT);
+        setScale(Math.max(0.85, Math.min(1.85, fit)));
+        return;
+      }
       const narrow = vw <= 820;
       const availW = narrow ? vw - 44 : Math.min(vw - 240, 1020);
       const availH = narrow ? vh - 290 : vh - 210;
@@ -37,7 +50,7 @@ function useStageScale() {
     update();
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
-  }, []);
+  }, [compact]);
   return scale;
 }
 
@@ -46,22 +59,28 @@ const snap = (v: number) => Math.round(v / ROOM_GRID) * ROOM_GRID;
 
 export function RoomView({
   room,
-  decorateMode,
+  decorateMode = false,
+  readOnly = false,
+  compact = false,
+  hostName,
   onOpenItem,
   onOpenPet,
   onOpenOuting,
   onMoved,
 }: {
-  room: Room;
-  decorateMode: boolean;
+  room: Room | RoomStageData;
+  decorateMode?: boolean;
+  readOnly?: boolean;
+  compact?: boolean;
+  hostName?: string;
   onOpenItem: (id: string) => void;
-  onOpenPet: () => void;
-  onOpenOuting: () => void;
-  onMoved: () => void;
+  onOpenPet?: () => void;
+  onOpenOuting?: () => void;
+  onMoved?: () => void;
 }) {
   const { lang, p } = useI18n();
   const roomRef = useRef<HTMLDivElement>(null);
-  const scale = useStageScale();
+  const scale = useStageScale(compact);
   const [placed, setPlaced] = useState<Placed[]>([]);
   const drag = useRef<{ id: string; dx: number; dy: number; startX: number; startY: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -106,6 +125,11 @@ export function RoomView({
 
   function down(e: React.PointerEvent, pl: Placed) {
     e.stopPropagation();
+    if (readOnly) {
+      if (pl.kind === 'item') onOpenItem(pl.id);
+      else setPetBubble((v) => !v);
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toLogical(e);
     drag.current = { id: pl.id, dx: pt.x - pl.x, dy: pt.y - pl.y, startX: e.clientX, startY: e.clientY, moved: false };
@@ -114,6 +138,7 @@ export function RoomView({
   }
 
   function move(e: React.PointerEvent) {
+    if (readOnly) return;
     const d = drag.current;
     if (!d) return;
     if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return;
@@ -127,6 +152,7 @@ export function RoomView({
   }
 
   async function up(pl: Placed) {
+    if (readOnly) return;
     const d = drag.current;
     drag.current = null;
     setDragging(null);
@@ -143,7 +169,7 @@ export function RoomView({
     await api.put('/api/room/placements', {
       placements: [{ ref_kind: pl.kind, ref_id: pl.id, pos_x: x, pos_y: y, z_index: cur.z }],
     });
-    onMoved();
+    onMoved?.();
   }
 
   function patPet(e: React.MouseEvent) {
@@ -156,31 +182,51 @@ export function RoomView({
   const out = room.outing;
   const pet = room.pet;
   const petName = pet?.name ?? p('小伙伴', 'Your pet');
-  const showGrid = decorateMode || Boolean(dragging);
+  const showGrid = !readOnly && (decorateMode || Boolean(dragging));
   const progressPct = out?.progress?.total ? Math.round((out.progress.done / out.progress.total) * 100) : 0;
   const journeyTitle = !out
     ? null
-    : out.status === 'waiting'
-      ? p(`${petName}正在街角晃悠`, `${petName} is strolling down the block`)
-      : out.progress?.encounter_status === 'done'
-        ? p(`${petName}正往小木屋赶`, `${petName} is trotting home`)
-        : p(`${petName}撞见新奇遇啦！`, `${petName} stumbled into a story!`);
+    : readOnly
+      ? p(`${petName}出门串门去了`, `${petName} is out wandering`)
+      : out.status === 'waiting'
+        ? out.target_mode === 'invite_wait'
+          ? p(`${petName}正在街角等 ${out.target_pet_name ?? '好友'} 赴约`, `${petName} is waiting for ${out.target_pet_name ?? 'a friend'}`)
+          : out.target_mode === 'invite_paired'
+            ? p(`${petName}已和 ${out.target_pet_name ?? '好友'} 碰头啦`, `${petName} met up with ${out.target_pet_name ?? 'a friend'}!`)
+            : out.target_mode === 'guest'
+              ? p(`${petName}正敲门拉 ${out.target_pet_name ?? '好友'} 去兜风`, `${petName} dragged ${out.target_pet_name ?? 'a friend'} out for a stroll`)
+              : p(`${petName}正在街角晃悠`, `${petName} is strolling down the block`)
+        : out.progress?.encounter_status === 'done'
+          ? p(`${petName}正往小木屋赶`, `${petName} is trotting home`)
+          : p(`${petName}撞见新奇遇啦！`, `${petName} stumbled into a story!`);
   const journeySub = !out
     ? null
-    : out.status === 'waiting'
-      ? p('正等着撞见别家小伙伴 · 点此查看', 'Looking for a neighbor to bump into · Tap to peek')
-      : out.progress?.encounter_status === 'done'
-        ? p('故事写好啦 · 点此看看什么时候到家', 'Tale is ready · Tap to check arrival time')
-        : p(
-            `故事赶稿中 ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · 点此围观`,
-            `Writing chapters ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · Tap to peek`,
-          );
+    : readOnly
+      ? p('可以逛逛屋里的摆件，顺手留个脚印哦', 'Feel free to peek at the keepsakes and leave a footprint!')
+      : out.status === 'waiting'
+        ? out.target_mode === 'invite_wait'
+          ? p('等好友应约中 · 点此查看或改去街角随缘', 'Waiting for your friend · Tap to view or switch to open stroll')
+          : p('正等着故事小铺写手开笔 · 点此查看', 'Waiting for a writer to start · Tap to peek')
+        : out.progress?.encounter_status === 'done'
+          ? p('故事写好啦 · 点此看看什么时候到家', 'Tale is ready · Tap to check arrival time')
+          : p(
+              `故事赶稿中 ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · 点此围观`,
+              `Writing chapters ${out.progress?.done ?? 0} / ${out.progress?.total ?? '?'} · Tap to peek`,
+            );
 
   return (
-    <div className="diorama-wrap">
+    <div className={compact ? 'diorama-wrap compact' : 'diorama-wrap'}>
       <div className="cottage-roof">
         <span className="roof-star"><Icon name="sparkle" size={14} /></span>
-        <span>{pet ? p(`${pet.name}的小木屋`, `${pet.name}'s Cottage`) : p('小木屋', 'Cozy Cottage')}</span>
+        <span>
+          {pet
+            ? hostName
+              ? p(`${pet.name}的小木屋 · ${hostName}`, `${pet.name}'s Cottage · ${hostName}`)
+              : p(`${pet.name}的小木屋`, `${pet.name}'s Cottage`)
+            : hostName
+              ? p(`${hostName}的小木屋`, `${hostName}'s Cottage`)
+              : p('小木屋', 'Cozy Cottage')}
+        </span>
         <span className="roof-star"><Icon name="sparkle" size={14} /></span>
       </div>
 
@@ -287,13 +333,15 @@ export function RoomView({
                         <button type="button" className="btn coral xs" onClick={patPet}>
                           <Icon name="heart" size={13} /> {p('摸摸头', 'Pat')}
                         </button>
-                        <button
-                          type="button"
-                          className="btn ghost xs"
-                          onClick={() => { setPetBubble(false); onOpenPet(); }}
-                        >
-                          {p('档案', 'Bio')}
-                        </button>
+                        {!readOnly && onOpenPet && (
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            onClick={() => { setPetBubble(false); onOpenPet(); }}
+                          >
+                            {p('档案', 'Bio')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -302,30 +350,42 @@ export function RoomView({
             })}
 
           {out && journeyTitle && (
-            <button type="button" className="room-journey-card" onClick={onOpenOuting}>
-              <div className="journey-title">
-                <Icon name="compass" size={16} />
-                <span>{journeyTitle}</span>
-              </div>
-              <div className="journey-sub">{journeySub}</div>
-              {out.status === 'in_encounter' && out.progress && (
-                <div className="progress" style={{ height: 9, margin: '8px 0 0' }}>
-                  <div style={{ width: `${progressPct}%` }} />
+            readOnly ? (
+              <div className="room-journey-card readonly">
+                <div className="journey-title">
+                  <Icon name="compass" size={16} />
+                  <span>{journeyTitle}</span>
                 </div>
-              )}
-            </button>
+                <div className="journey-sub">{journeySub}</div>
+              </div>
+            ) : (
+              <button type="button" className="room-journey-card" onClick={onOpenOuting}>
+                <div className="journey-title">
+                  <Icon name="compass" size={16} />
+                  <span>{journeyTitle}</span>
+                </div>
+                <div className="journey-sub">{journeySub}</div>
+                {out.status === 'in_encounter' && out.progress && (
+                  <div className="progress" style={{ height: 9, margin: '8px 0 0' }}>
+                    <div style={{ width: `${progressPct}%` }} />
+                  </div>
+                )}
+              </button>
+            )
           )}
         </div>
       </div>
 
-      <div className={decorateMode ? 'decorate-pill active' : 'decorate-pill'}>
-        <Icon name={decorateMode ? 'grid' : 'sparkle'} size={14} />
-        <span>
-          {decorateMode
-            ? p('布置模式：拖动小家伙或摆件自动对齐网格', 'Decorate mode: drag anything to snap neatly to the grid')
-            : p('拖动摆件布置小家 · 轻点摆件看流浪史 · 轻点宠物摸摸头', 'Drag items to decorate · Tap trinkets for their history · Tap your pet to say hi')}
-        </span>
-      </div>
+      {!readOnly && (
+        <div className={decorateMode ? 'decorate-pill active' : 'decorate-pill'}>
+          <Icon name={decorateMode ? 'grid' : 'sparkle'} size={14} />
+          <span>
+            {decorateMode
+              ? p('布置模式：拖动小家伙或摆件自动对齐网格', 'Decorate mode: drag anything to snap neatly to the grid')
+              : p('拖动摆件布置小家 · 轻点摆件看流浪史 · 轻点宠物摸摸头', 'Drag items to decorate · Tap trinkets for their history · Tap your pet to say hi')}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

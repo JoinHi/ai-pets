@@ -1,31 +1,51 @@
-import { useState } from 'react';
-import { LIMITS, OUTING_COST_GRAINS, RECALL_REFUND_SEC, formatFood } from '@pets/shared';
-import { api, type Me, type Room } from '../api.ts';
+import { useEffect, useState } from 'react';
+import {
+  FRIEND_PAIR_OUTINGS_PER_DAY, GUEST_OUTING_COST_GRAINS, GUEST_OUTINGS_RECEIVED_PER_DAY,
+  LIMITS, OUTING_COST_GRAINS, RECALL_REFUND_SEC, formatFood,
+} from '@pets/shared';
+import {
+  api, type FriendEntry, type FriendsPayload, type Me, type OutingInviteItem, type Room,
+} from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
 import { Icon } from './Icon.tsx';
 
 const minutesSince = (ms: number) => Math.max(0, Math.round((Date.now() - ms) / 60000));
+const minutesLeft = (ms: number) => Math.max(1, Math.round((ms - Date.now()) / 60000));
 
 export function OutingPanel({
   me,
   room,
+  presetTargetUid,
+  presetInvite,
+  onClearPreset,
   onChanged,
   notify,
   onEarn,
   onGoItems,
   onGoBoard,
+  onGoFriends,
 }: {
   me: Me;
   room: Room;
+  presetTargetUid?: string | null;
+  presetInvite?: OutingInviteItem | null;
+  onClearPreset?: () => void;
   onChanged: () => void;
   notify: (m: string) => void;
   onEarn: () => void;
   onGoItems?: () => void;
   onGoBoard?: () => void;
+  onGoFriends?: () => void;
 }) {
   const { lang, p, fmtTime } = useI18n();
   const [mode, setMode] = useState<'pair' | 'solo'>('pair');
+  const [partnerChoice, setPartnerChoice] = useState<'random' | 'friend'>(presetTargetUid ? 'friend' : 'random');
+  const [targetUid, setTargetUid] = useState<string>(presetTargetUid ?? '');
+  const [targetMode, setTargetMode] = useState<'invite' | 'guest'>('invite');
+  const [inviteNote, setInviteNote] = useState('');
+  const [fallbackToPublic, setFallbackToPublic] = useState(true);
+  const [friends, setFriends] = useState<FriendEntry[] | null>(null);
   const [items, setItems] = useState<string[]>([]);
   const [secret, setSecret] = useState<string>('');
   const [tip, setTip] = useState('');
@@ -34,6 +54,29 @@ export function OutingPanel({
   const [confirmRecall, setConfirmRecall] = useState(false);
   const pet = room.pet!;
   const out = room.outing;
+
+  useEffect(() => {
+    if (presetTargetUid) {
+      setMode('pair');
+      setPartnerChoice('friend');
+      setTargetUid(presetTargetUid);
+    }
+  }, [presetTargetUid]);
+
+  useEffect(() => {
+    if (presetInvite) {
+      setMode('pair');
+      setPartnerChoice('random');
+    }
+  }, [presetInvite]);
+
+  useEffect(() => {
+    if (out) return;
+    api.get<FriendsPayload>('/api/friends').then(
+      (res) => setFriends(res.friends.filter((f) => Boolean(f.pet))),
+      () => setFriends([]),
+    );
+  }, [out]);
 
   const stageLabels = lang === 'en'
     ? ['Story Pitch', 'Scenes', 'Gossip', 'Voice Polish', 'Diaries', 'Mini-Show', 'Review', 'Memories']
@@ -56,14 +99,39 @@ export function OutingPanel({
     }
   }
 
+  async function releaseToPublic() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post('/api/outings/release-invite');
+      notify(p('已撤回约伴纸条，小家伙改去街角随缘串门啦！', 'Invite released—your pet is now open to bump into any neighbor!'));
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (out) {
     const refundAt = out.started_at + RECALL_REFUND_SEC * 1000;
-    const refundable = Date.now() >= refundAt;
+    const refundable = Boolean(out.free_recall) || Date.now() >= refundAt;
     const prog = out.progress;
     const pct = prog && prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
     const writing = out.status === 'in_encounter' && prog?.encounter_status !== 'done';
     const done = out.status === 'in_encounter' && prog?.encounter_status === 'done';
     const doneStageCount = done ? stageLabels.length : Math.round((pct / 100) * stageLabels.length);
+    const friendName = out.target_pet_name ?? p('好友', 'your friend');
+
+    const heroTitle = out.mode === 'solo'
+      ? p(`${pet.name}正在独自探险`, `${pet.name} is on a solo stroll`)
+      : out.target_mode === 'invite_wait'
+        ? p(`${pet.name}正在等 ${friendName} 赴约`, `${pet.name} is waiting for ${friendName}`)
+        : out.target_mode === 'invite_paired'
+          ? p(`${pet.name}已和 ${friendName} 碰头啦`, `${pet.name} met up with ${friendName}!`)
+          : out.target_mode === 'guest'
+            ? p(`${pet.name}正拉着 ${friendName} 去兜风`, `${pet.name} dragged ${friendName} out for a stroll`)
+            : p(`${pet.name}正在结伴串门`, `${pet.name} is out on a pair hangout`);
 
     return (
       <>
@@ -73,15 +141,17 @@ export function OutingPanel({
               <img src={spriteUrl(pet, pet.pet_id, 'pet')} width={42} height={42} className="px" alt={pet.name} />
             </div>
             <div>
-              <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--ink)' }}>
-                {out.mode === 'pair'
-                  ? p(`${pet.name}正在结伴串门`, `${pet.name} is out on a pair hangout`)
-                  : p(`${pet.name}正在独自探险`, `${pet.name} is on a solo stroll`)}
-              </h3>
+              <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--ink)' }}>{heroTitle}</h3>
               <p className="hint" style={{ marginTop: 2 }}>
                 {p(`已出发 ${minutesSince(out.started_at)} 分钟`, `Out for ${minutesSince(out.started_at)} min`)} · {
                   out.status === 'waiting'
-                    ? p('街角闲逛中，等着撞见小伙伴', 'Wandering the street, waiting to bump into a friend')
+                    ? out.target_mode === 'invite_wait' && out.target_deadline_at
+                      ? p(`等友窗口还剩约 ${minutesLeft(out.target_deadline_at)} 分钟`, `~${minutesLeft(out.target_deadline_at)} min left in invite window`)
+                      : out.target_mode === 'invite_paired'
+                        ? p('双方已锁配，等故事小铺写手动笔', 'Locked together—waiting for a writer to begin')
+                        : out.target_mode === 'guest'
+                          ? p('请客敲门单已发出，等写手开写故事', 'Guest hangout queued—waiting for a writer')
+                          : p('街角闲逛中，等着撞见小伙伴', 'Wandering the street, waiting to bump into a friend')
                     : done
                       ? p('故事写好啦，正往小木屋跑', 'Tale is done—trotting back home!')
                       : p('街坊写手们正在一笔一笔把故事写完', 'Neighborhood writers are stitching the tale together')
@@ -92,16 +162,44 @@ export function OutingPanel({
 
           {out.status === 'waiting' && (
             <p className="hint">
-              {out.mode === 'pair'
-                ? p(
-                    '小家伙正在老街晃悠，优先撞见同语言的小伙伴；等久了也会跨语言奇遇，上演超好笑的“双语罗生门”！只要故事小铺有写手接单就会马上开写。',
-                    'Your pet is roaming the block—matching same-language pals first, or kicking off a hilarious cross-language "Bilingual Rashomon" if nobody else is around!',
-                  )
-                : p(
-                    '一个人背着小包袱溜达去啦，等故事小铺的写手接单就能写下它的街角奇遇。',
-                    'Off exploring with a tiny satchel! A writer from the Story Workshop will pick up their tale shortly.',
-                  )}
+              {out.target_mode === 'invite_wait'
+                ? out.fallback_to_public
+                  ? p(
+                      `已给 ${friendName} 寄出约伴纸条！这段时间不会配给陌生人；要是到期对方没来，会自动滑入街角随缘串门。`,
+                      `Invite note sent to ${friendName}! Strangers won't snatch your spot; if they can't make it in time, your pet will smoothly roam the block instead.`,
+                    )
+                  : p(
+                      `已给 ${friendName} 寄出约伴纸条！这段时间只等对方应约，到期未到会自动回家并全额退回干粮。`,
+                      `Invite note sent to ${friendName}! Waiting exclusively for them; if it expires, your pet heads home with a full refund.`,
+                    )
+                : out.target_mode === 'invite_paired'
+                  ? p(
+                      `两只小家伙已经互相锁定啦，不会被别人抢走！约伴局由第三方街坊写手执笔（保护双方隐私），接单就会马上开写。要是太久没人接，会全额退粮回家。`,
+                      `Both pets are locked in together, so nobody can snatch them! An independent neighborhood writer will craft the story. If nobody picks it up for too long, both pets come home with a full refund.`,
+                    )
+                  : out.target_mode === 'guest'
+                    ? p(
+                        `你请客拉 ${friendName} 出去逛街！请客局会由第三方街坊写手执笔（保护双方隐私），写完后你和好友都会收到双视角手账。`,
+                        `Your treat! An independent neighborhood writer will craft the story so both you and your friend receive full dual-POV diaries.`,
+                      )
+                    : out.mode === 'pair'
+                      ? p(
+                          '小家伙正在老街晃悠，优先撞见同语言的小伙伴；等久了也会跨语言奇遇，上演超好笑的“双语罗生门”！只要故事小铺有写手接单就会马上开写。',
+                          'Your pet is roaming the block—matching same-language pals first, or kicking off a hilarious cross-language "Bilingual Rashomon" if nobody else is around!',
+                        )
+                      : p(
+                          '一个人背着小包袱溜达去啦，等故事小铺的写手接单就能写下它的街角奇遇。',
+                          'Off exploring with a tiny satchel! A writer from the Story Workshop will pick up their tale shortly.',
+                        )}
             </p>
+          )}
+
+          {out.status === 'waiting' && out.target_mode === 'invite_wait' && (
+            <div style={{ marginTop: 12 }}>
+              <button type="button" className="btn ghost small" disabled={busy} onClick={() => void releaseToPublic()}>
+                {p('等不及了，改去街角随缘串门', 'Stop waiting—switch to open stroll')}
+              </button>
+            </div>
           )}
 
           {writing && (
@@ -140,9 +238,11 @@ export function OutingPanel({
         {out.status === 'waiting' && (
           <div className="recall-row">
             <p className="hint">
-              {refundable
-                ? p('还没有写手动笔。现在叫它回家，干粮全额退回。', 'No writer has started yet. Call your pet home now for a full refund.')
-                : p(`想叫它回家？${fmtTime(refundAt)} 之后召回才退干粮。`, `Want your pet back? Treats are refunded only after ${fmtTime(refundAt)}.`)}
+              {out.free_recall
+                ? p('对方提前改了主意，现在叫小家伙回家全额退还干粮。', 'Your partner stepped back—calling your pet home now gives a full refund.')
+                : refundable
+                  ? p('还没有写手动笔。现在叫它回家，干粮全额退回。', 'No writer has started yet. Call your pet home now for a full refund.')
+                  : p(`想叫它回家？${fmtTime(refundAt)} 之后召回才退干粮。`, `Want your pet back? Treats are refunded only after ${fmtTime(refundAt)}.`)}
             </p>
             {confirmRecall ? (
               <span className="recall-actions">
@@ -175,9 +275,17 @@ export function OutingPanel({
 
   const available = room.items.filter((i) => i.status === 'room' && !i.is_treasured);
   const secrets = room.secrets.filter((s) => s.status === 'home');
-  const cost = OUTING_COST_GRAINS[mode];
-  const needItems = mode === 'pair' ? 2 : 0;
+  const isResponding = Boolean(presetInvite);
+  const isFriendMode = !isResponding && mode === 'pair' && partnerChoice === 'friend';
+  const pickedFriend = isFriendMode ? (friends?.find((f) => f.uid === targetUid) ?? null) : null;
+  const isGuest = isFriendMode && targetMode === 'guest';
+  const cost = isGuest ? GUEST_OUTING_COST_GRAINS : OUTING_COST_GRAINS[mode];
   const poor = me.food_grains < cost;
+
+  const pairQuotaFull = Boolean(pickedFriend && pickedFriend.pair_outings_today >= FRIEND_PAIR_OUTINGS_PER_DAY);
+  const guestBlocked = Boolean(
+    isGuest && pickedFriend && (!pickedFriend.allow_guest_outing || pickedFriend.guest_received_today >= GUEST_OUTINGS_RECEIVED_PER_DAY),
+  );
 
   function toggle(id: string) {
     setItems((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : cur.length >= 3 ? cur : [...cur, id]);
@@ -188,9 +296,35 @@ export function OutingPanel({
     setBusy(true);
     setError(null);
     try {
-      await api.post('/api/outings', { mode, item_ids: items, secret_id: secret || null, tip: tip || null, lang });
-      setItems([]); setSecret(''); setTip('');
-      notify(p(`${pet.name}背上小包袱出门溜达啦！`, `${pet.name} shouldered their little satchel and headed out!`));
+      const payload: Record<string, unknown> = {
+        mode: isResponding ? 'pair' : mode,
+        item_ids: items,
+        secret_id: secret || null,
+        tip: tip || null,
+        lang,
+      };
+      if (isResponding && presetInvite) {
+        payload.invite_id = presetInvite.invite_id;
+      } else if (isFriendMode && pickedFriend) {
+        payload.target_uid = pickedFriend.uid;
+        payload.target_mode = targetMode;
+        if (targetMode === 'invite') {
+          payload.invite_note = inviteNote.trim() || null;
+          payload.fallback_to_public = fallbackToPublic;
+        }
+      }
+      const res = await api.post<{ paired_immediately?: boolean }>('/api/outings', payload);
+      setItems([]); setSecret(''); setTip(''); setInviteNote('');
+      onClearPreset?.();
+      if (isResponding || res.paired_immediately) {
+        notify(p(`已和好友碰上头啦！${pet.name}正等着写手把故事写完~`, `Matched with your friend! ${pet.name} is waiting for a writer to start~`));
+      } else if (isGuest && pickedFriend?.pet) {
+        notify(p(`${pet.name}已经跑去敲门拉 ${pickedFriend.pet.name} 去兜风啦！`, `${pet.name} knocked on ${pickedFriend.pet.name}'s door for a stroll!`));
+      } else if (isFriendMode && pickedFriend?.pet) {
+        notify(p(`约伴纸条已寄给 ${pickedFriend.pet.name}，${pet.name}在街角等它赴约！`, `Invite note sent to ${pickedFriend.pet.name}!`));
+      } else {
+        notify(p(`${pet.name}背上小包袱出门溜达啦！`, `${pet.name} shouldered their little satchel and headed out!`));
+      }
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -203,44 +337,209 @@ export function OutingPanel({
     ? me.pantry_ready
       ? p('干粮不够啦，街坊粮仓里有写手留的口粮，可以去领一份。', 'Not enough Treats, but writers left some in the neighborhood pantry for you.')
       : p('干粮不够啦，口粮每天刷新一次，也可以看看别的攒法。', 'Not enough Treats. Rations reset once a day, or see other ways to earn.')
-    : items.length < needItems
-      ? p(`结伴串门要带 ${needItems} 到 3 件伴手礼，还差 ${needItems - items.length} 件。`, `Pack ${needItems}–3 gifts for a pair hangout (${needItems - items.length} more needed).`)
-      : null;
+    : isFriendMode && !pickedFriend
+      ? p('请先选定一位街坊好友哦。', 'Pick a neighbor friend first.')
+      : pairQuotaFull
+        ? p(`今天已经和 ${pickedFriend?.pet?.name} 指定出行满 ${FRIEND_PAIR_OUTINGS_PER_DAY} 次啦，明天再来约吧。`, `Already reached ${FRIEND_PAIR_OUTINGS_PER_DAY} planned outings with ${pickedFriend?.pet?.name} today.`)
+        : guestBlocked
+          ? !pickedFriend?.allow_guest_outing
+            ? p('这位好友关闭了敲门兜风开关，请改用「发约伴纸条」。', 'This friend turned off guest strolls—use an Invite Note instead.')
+            : p(`${pickedFriend?.pet?.name} 今天已被拉去兜风 ${GUEST_OUTINGS_RECEIVED_PER_DAY} 趟，请明天再敲门。`, `${pickedFriend?.pet?.name} already did ${GUEST_OUTINGS_RECEIVED_PER_DAY} guest strolls today.`)
+          : null;
 
   return (
     <form onSubmit={go}>
-      <div className="section">
-        <div className="sec-head"><h3>{p('选一种出门方式', 'Choose an Outing')}</h3></div>
-        <div className="mode-grid" role="radiogroup" aria-label={p('出门方式', 'Outing mode')}>
-          <button type="button" role="radio" className="mode" aria-checked={mode === 'pair'} onClick={() => setMode('pair')}>
-            <div className="mode-top">
-              <span className="mode-ico"><Icon name="sparkle" size={19} /></span>
-              <span className="mode-check" aria-hidden>{mode === 'pair' && <Icon name="check" size={14} />}</span>
+      {isResponding && presetInvite ? (
+        <div className="whisper" style={{ marginTop: 0, marginBottom: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <div>
+              <b>✦ {p(`应约出门：${presetInvite.from_pet_name}（${presetInvite.from_nickname}）正在街角等你！`, `Accepting Invite from ${presetInvite.from_pet_name} (${presetInvite.from_nickname})!`)}</b>
+              {presetInvite.note && <div style={{ marginTop: 4 }}>“{presetInvite.note}”</div>}
+              <div className="meta" style={{ marginTop: 4 }}>
+                {p(`还剩约 ${minutesLeft(presetInvite.expires_at)} 分钟 · 打包 0~3 件伴手礼即可出发`, `~${minutesLeft(presetInvite.expires_at)} min left · pack 0–3 gifts and go`)}
+              </div>
             </div>
-            <b>{p('结伴串门', 'Pair Hangout')}</b>
-            <span>{p('撞见别人家的小宠物，交换伴手礼、互传离谱八卦', 'Bump into another player\'s pet, swap gifts, and trade rumors')}</span>
-          </button>
-          <button type="button" role="radio" className="mode solo" aria-checked={mode === 'solo'} onClick={() => setMode('solo')}>
-            <div className="mode-top">
-              <span className="mode-ico"><Icon name="compass" size={19} /></span>
-              <span className="mode-check" aria-hidden>{mode === 'solo' && <Icon name="check" size={14} />}</span>
-            </div>
-            <b>{p('独自探险', 'Solo Stroll')}</b>
-            <span>{p('偶遇街角怪街坊，还有机会捡回漂流瓶或神秘小物', 'Meet eccentric local NPCs and maybe bring home a street find')}</span>
-          </button>
+            {onClearPreset && (
+              <button type="button" className="btn ghost xs" onClick={onClearPreset}>
+                {p('改普通出门', 'Normal Outing')}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="section">
+            <div className="sec-head"><h3>{p('选一种出门方式', 'Choose an Outing')}</h3></div>
+            <div className="mode-grid" role="radiogroup" aria-label={p('出门方式', 'Outing mode')}>
+              <button type="button" role="radio" className="mode" aria-checked={mode === 'pair'} onClick={() => setMode('pair')}>
+                <div className="mode-top">
+                  <span className="mode-ico"><Icon name="sparkle" size={19} /></span>
+                  <span className="mode-check" aria-hidden>{mode === 'pair' && <Icon name="check" size={14} />}</span>
+                </div>
+                <b>{p('结伴串门', 'Pair Hangout')}</b>
+                <span>{p('撞见别人家的小宠物，空手也能聊出好故事', 'Meet another player\'s pet—empty-handed or with gifts!')}</span>
+              </button>
+              <button type="button" role="radio" className="mode solo" aria-checked={mode === 'solo'} onClick={() => { setMode('solo'); setPartnerChoice('random'); }}>
+                <div className="mode-top">
+                  <span className="mode-ico"><Icon name="compass" size={19} /></span>
+                  <span className="mode-check" aria-hidden>{mode === 'solo' && <Icon name="check" size={14} />}</span>
+                </div>
+                <b>{p('独自探险', 'Solo Stroll')}</b>
+                <span>{p('偶遇街角怪街坊，还有机会捡回漂流瓶或神秘小物', 'Meet eccentric local NPCs and maybe bring home a street find')}</span>
+              </button>
+            </div>
+          </div>
+
+          {mode === 'pair' && (
+            <div className="section">
+              <div className="sec-head">
+                <h3>{p('同行伙伴', 'Who to Meet')}</h3>
+                <span className="aside">{partnerChoice === 'friend' ? p('指定街坊好友', 'Designated friend') : p('街角随缘', 'Random neighbor')}</span>
+              </div>
+              <div className="vis-pills" style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={partnerChoice === 'random' ? 'btn small' : 'btn ghost small'}
+                  onClick={() => { setPartnerChoice('random'); setTargetUid(''); onClearPreset?.(); }}
+                >
+                  <Icon name="sparkle" size={14} /> {p('街角随缘偶遇', 'Random Neighbor')}
+                </button>
+                <button
+                  type="button"
+                  className={partnerChoice === 'friend' ? 'btn small' : 'btn ghost small'}
+                  onClick={() => setPartnerChoice('friend')}
+                >
+                  <Icon name="friends" size={14} /> {p('指定好友同行', 'Pick a Friend')}
+                </button>
+              </div>
+
+              {partnerChoice === 'friend' && (
+                friends === null ? (
+                  <p className="hint">{p('正在翻看街坊好友名单……', 'Loading friends...')}</p>
+                ) : friends.length === 0 ? (
+                  <div className="empty" style={{ padding: '14px 16px' }}>
+                    <span>{p('还没有街坊好友，', 'No friends yet—')}</span>
+                    {onGoFriends ? (
+                      <button type="button" className="link-btn" style={{ padding: '0 4px' }} onClick={onGoFriends}>
+                        {p('去街坊通讯录加好友 →', 'open Neighbors Directory →')}
+                      </button>
+                    ) : p('先去街坊通讯录加好友吧。', 'add friends in the Neighbors Directory first.')}
+                  </div>
+                ) : (
+                  <>
+                    <div className="pick-grid" style={{ marginBottom: 12 }}>
+                      {friends.map((f) => {
+                        const active = targetUid === f.uid;
+                        return (
+                          <button
+                            type="button"
+                            key={f.uid}
+                            className="pick"
+                            aria-pressed={active}
+                            onClick={() => setTargetUid(f.uid)}
+                          >
+                            {active && <span className="pick-mark" aria-hidden><Icon name="check" size={12} /></span>}
+                            <span className="pick-pedestal">
+                              <img src={spriteUrl(f.pet!, f.pet!.pet_id, 'pet')} width={36} height={36} className="px" alt={f.pet!.name} />
+                            </span>
+                            <span className="clip">{f.pet!.name}</span>
+                            <span className="meta clip" style={{ fontSize: 10.5 }}>
+                              {f.pet!.waiting_public ? p('在街角·秒配', 'Roaming!') : f.nickname}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {pickedFriend && (
+                      <div className="friend-outing-opts">
+                        <div className="mode-grid" role="radiogroup" aria-label={p('好友同行方式', 'Friend outing type')}>
+                          <button
+                            type="button"
+                            role="radio"
+                            className="mode"
+                            aria-checked={targetMode === 'invite'}
+                            onClick={() => setTargetMode('invite')}
+                          >
+                            <div className="mode-top">
+                              <span className="mode-ico"><Icon name="mail" size={18} /></span>
+                              <span className="mode-check" aria-hidden>{targetMode === 'invite' && <Icon name="check" size={14} />}</span>
+                            </div>
+                            <b>{p('发约伴纸条 · 1 份干粮', 'Invite Note · 1 Treat')}</b>
+                            <span>
+                              {pickedFriend.pet?.waiting_public
+                                ? p('Ta 正好在街角晃悠，发出去立刻碰头，双方都带礼物可真换！', 'They are roaming right now—instant match with real gift swaps!')
+                                : p('各花 1 份干粮，双方都带礼物可真换；等不到可自动转公海', '1 Treat each, real gift swaps; auto-fallback if busy')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            className="mode solo"
+                            aria-checked={targetMode === 'guest'}
+                            onClick={() => setTargetMode('guest')}
+                          >
+                            <div className="mode-top">
+                              <span className="mode-ico"><Icon name="home" size={18} /></span>
+                              <span className="mode-check" aria-hidden>{targetMode === 'guest' && <Icon name="check" size={14} />}</span>
+                            </div>
+                            <b>{p('请客敲门兜风 · 2 份干粮', 'Treat to Stroll · 2 Treats')}</b>
+                            <span>{p('不用等好友上线！我请客全额出粮，不动对方物品，写完送 Ta 惊喜手账', 'Zero wait! Your treat, never touches their items, sends them a surprise diary')}</span>
+                          </button>
+                        </div>
+
+                        {targetMode === 'invite' && !pickedFriend.pet?.waiting_public && (
+                          <div style={{ marginTop: 12 }}>
+                            <label className="field" style={{ marginBottom: 10 }}>
+                              <span className="label">
+                                {p('约伴小纸条', 'Invite Note')}
+                                <span className="opt">{p('可选 · 最多 60 字', 'optional · max 60')}</span>
+                              </span>
+                              <input
+                                type="text"
+                                value={inviteNote}
+                                onChange={(e) => setInviteNote(e.target.value)}
+                                maxLength={LIMITS.inviteNote}
+                                placeholder={p('快来街角雨棚碰头，我家带了稀罕玩意儿！', 'Meet by the awning—my pet has a weird story to tell!')}
+                              />
+                            </label>
+                            <label className="check-row">
+                              <input
+                                type="checkbox"
+                                checked={fallbackToPublic}
+                                onChange={(e) => setFallbackToPublic(e.target.checked)}
+                              />
+                              <span>
+                                {p(
+                                  '等不到好友（到期或婉拒）时，自动滑入街角随缘串门（取消勾选则自动回家全额退粮）',
+                                  'If friend can\'t make it, smoothly switch to random neighbor stroll (uncheck for automatic full refund)',
+                                )}
+                              </span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )
+              )}
+            </div>
+          )}
+        </>
+      )}
 
       <div className="section">
         <div className="sec-head">
           <h3>{p('打包伴手礼', 'Pack Little Gifts')}</h3>
           <span className="aside">
-            {mode === 'pair' ? p('需 2~3 件', 'Pick 2–3') : p('最多 3 件，可不带', 'Up to 3, optional')} · {p(`已选 ${items.length}`, `${items.length} picked`)}
+            {isGuest
+              ? p('最多 3 件 · 客串局不换真实物品', 'Up to 3 · no swaps in guest stroll')
+              : p('0~3 件 · 空手也能出门', '0–3 · empty-handed OK')} · {p(`已选 ${items.length}`, `${items.length} picked`)}
           </span>
         </div>
         {available.length === 0 ? (
           <div className="empty">
-            <p>{p('小木屋里还没有能带出门的伴手礼（珍藏宝贝会自动留在家里）。', 'No packable gifts in your room yet (keepsakes stay safely at home).')}</p>
+            <p>{p('小木屋里还没有能带出门的伴手礼（空手也能出门，珍藏宝贝会自动留在家里）。', 'No packable gifts yet (empty-handed trips are welcome, and keepsakes stay safe at home).')}</p>
             {onGoItems && (
               <button type="button" className="btn mint small" style={{ marginTop: 10 }} onClick={onGoItems}>
                 <Icon name="gift" size={15} /> {p('去百宝箱做礼物', 'Craft a Gift')}
@@ -340,7 +639,7 @@ export function OutingPanel({
         <p className={blocker && poor ? 'note warn' : 'note'}>
           {blocker ?? (
             lang === 'en'
-              ? <>Costs <b>{formatFood(cost)}</b> Treat ({formatFood(me.food_grains - cost)} left after)</>
+              ? <>Costs <b>{formatFood(cost)}</b> Treat{cost > 100 ? 's' : ''} ({formatFood(me.food_grains - cost)} left after)</>
               : <>消耗 <b>{formatFood(cost)}</b> 份干粮，出发后还剩 {formatFood(me.food_grains - cost)} 份</>
           )}
         </p>
@@ -349,9 +648,15 @@ export function OutingPanel({
             <Icon name="grain" size={17} /> {me.pantry_ready ? p('去领口粮', 'Get a Treat') : p('看看怎么攒', 'Ways to earn')}
           </button>
         ) : (
-          <button className="btn big" disabled={busy || items.length < needItems}>
+          <button className="btn big" disabled={busy || Boolean(blocker)}>
             <Icon name="door" size={17} />
-            {busy ? p('正在打包出发……', 'Packing satchel...') : p(`送${pet.name}出门`, `Send ${pet.name} Out`)}
+            {busy
+              ? p('正在打包出发……', 'Packing satchel...')
+              : isResponding
+                ? p(`应约送${pet.name}出门`, `Send ${pet.name} to Meet Up`)
+                : isGuest
+                  ? p('请客敲门去兜风', 'Knock & Treat to Stroll')
+                  : p(`送${pet.name}出门`, `Send ${pet.name} Out`)}
           </button>
         )}
       </div>

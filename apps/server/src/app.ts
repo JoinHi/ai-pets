@@ -13,6 +13,7 @@ import { Blocklist } from './safety.ts';
 import { seedWorld } from './seed.ts';
 import { LocalStorage } from './storage.ts';
 import { playerRoutes } from './routes/player.ts';
+import { friendRoutes } from './routes/friends.ts';
 import { workerRoutes } from './routes/worker.ts';
 import { mcpRoutes } from './mcp.ts';
 import { pickText, reqLang } from './serverI18n.ts';
@@ -76,6 +77,7 @@ export async function buildApp(config: Config, opts: { logger?: boolean } = {}):
   });
 
   playerRoutes(app, engine, storage);
+  friendRoutes(app, engine);
   workerRoutes(app, engine);
   mcpRoutes(app, engine);
   app.get('/api/health', async () => ({ ok: true }));

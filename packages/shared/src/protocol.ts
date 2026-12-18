@@ -1,7 +1,7 @@
 // 服务端下发给 Worker 的任务载荷。Prompt 由服务端组装（改规则不用所有 Worker 升级），
 // 同时附上结构化的 context，供 mock 模式和调试使用。
 
-import type { Lang, OutingMode, Stage } from './constants.ts';
+import type { Lang, OutingMode, OutingRelation, Stage } from './constants.ts';
 import type {
   DiaryOutput, LoreOutput, OutlineOutput, OutlinePickOutput, PolishOutput, SceneOutput, SecretOutput,
 } from './schemas.ts';
@@ -72,6 +72,14 @@ export interface EncounterContext {
   /** 为候选大纲抽出的动态导演风格卡（防模板化）。 */
   director_cards: DirectorCards[];
   relationship: { type: string; encounter_count: number; intimacy: number; tension: number } | null;
+  /** 结伴来源：公海偶遇 / 好友双向约伴 / 好友敲门请客客串。 */
+  outing_relation?: OutingRelation;
+  /** 离线客串模式：pet_b 由好友敲门拉出门，不交换真实物品、不侵入 B 资产。 */
+  guest_mode?: boolean;
+  /** 双向约伴发起时附带的简短小纸条。 */
+  invite_note?: string | null;
+  /** 老友重逢：最近共同奇遇的公开回忆摘要（供大纲与分幕回调）。 */
+  shared_history?: string[];
   /** 独行奇遇：漂流瓶池里能捡到的物品。 */
   finds: ItemBrief[];
   wild_item_allowed: boolean;

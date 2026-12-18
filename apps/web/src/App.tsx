@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { formatFood } from '@pets/shared';
-import { api, auth, ApiError, type LoginStatus, type Me, type Room } from './api.ts';
+import { api, auth, ApiError, type LoginStatus, type Me, type OutingInviteItem, type Room } from './api.ts';
 import { useI18n } from './i18n.tsx';
 import { spriteUrl } from './pixel.ts';
 import { WorldBackdrop } from './components/WorldBackdrop.tsx';
@@ -20,6 +20,8 @@ import { ContributePanel } from './components/ContributePanel.tsx';
 import { EncounterModal } from './components/EncounterModal.tsx';
 import { Notifications } from './components/Notifications.tsx';
 import { AccountModal } from './components/AccountModal.tsx';
+import { FriendsModal } from './components/FriendsModal.tsx';
+import { VisitRoomModal } from './components/VisitRoomModal.tsx';
 import { Icon, type IconName } from './components/Icon.tsx';
 
 const SKY_KEY = 'pets_sky_theme';
@@ -43,6 +45,10 @@ export function App() {
   const loggedIn = login?.signedIn;
   const [result] = useState(() => new URLSearchParams(location.search).get('auth'));
   const [route, setRoute] = useState<ModalRoute>(null);
+  const [friendsTab, setFriendsTab] = useState<'friends' | 'met' | 'inbox'>('friends');
+  const [visitUid, setVisitUid] = useState<string | null>(null);
+  const [outingPresetTarget, setOutingPresetTarget] = useState<string | null>(null);
+  const [outingPresetInvite, setOutingPresetInvite] = useState<OutingInviteItem | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [openEncounter, setOpenEncounter] = useState<string | null>(null);
   const [decorateMode, setDecorateMode] = useState(false);
@@ -122,11 +128,12 @@ export function App() {
 
   const pet = me.pet;
   const out = room.outing;
-  const availableGifts = room.items.filter((i) => i.status === 'room' && !i.is_treasured).length;
   const petStatusLabel = !out
     ? p('在家打盹', 'Home')
     : out.status === 'waiting'
-      ? p('街角溜达', 'Strolling')
+      ? out.target_mode === 'invite_wait'
+        ? p('等友赴约', 'Waiting')
+        : p('街角溜达', 'Strolling')
       : out.progress?.encounter_status === 'done'
         ? p('回家路上', 'Heading home')
         : p('奇遇中', 'Adventure!');
@@ -136,8 +143,31 @@ export function App() {
   const ringC = 2 * Math.PI * ringR;
   const ringOffset = ringC * (1 - Math.max(0.08, progressPct / 100));
 
+  const openFriends = (tab: 'friends' | 'met' | 'inbox' = 'friends') => {
+    setFriendsTab(tab);
+    setRoute('friends');
+  };
+  const planOutingWith = (uid: string) => {
+    setOutingPresetInvite(null);
+    setOutingPresetTarget(uid);
+    setRoute('outing');
+  };
+  const respondToInvite = (inv: OutingInviteItem) => {
+    setOutingPresetTarget(null);
+    setOutingPresetInvite(inv);
+    setRoute('outing');
+  };
+
   let ribbon: { tone: string; icon: IconName; title: string; sub: string; onClick: () => void };
-  if (me.unread > 0) {
+  if (me.pending_invites > 0 && !out) {
+    ribbon = {
+      tone: 'mint',
+      icon: 'friends',
+      title: p(`收到 ${me.pending_invites} 张约伴纸条！`, `${me.pending_invites} friend outing invite${me.pending_invites > 1 ? 's' : ''}!`),
+      sub: p('好友家宠物正等你出门，点此应约', 'A friend\'s pet is waiting—tap to respond'),
+      onClick: () => openFriends('inbox'),
+    };
+  } else if (me.unread > 0) {
     ribbon = {
       tone: 'mail',
       icon: 'mail',
@@ -150,7 +180,9 @@ export function App() {
       tone: 'sky',
       icon: 'compass',
       title: out.status === 'waiting'
-        ? p(`${pet.name}正在街角晃悠`, `${pet.name} is strolling the block`)
+        ? out.target_mode === 'invite_wait'
+          ? p(`${pet.name}正在等 ${out.target_pet_name ?? '好友'} 赴约`, `${pet.name} is waiting for ${out.target_pet_name ?? 'a friend'}`)
+          : p(`${pet.name}正在街角晃悠`, `${pet.name} is strolling the block`)
         : out.progress?.encounter_status === 'done'
           ? p(
               `${pet.name}预计 ${out.return_at ? fmtTime(out.return_at) : '稍后'} 到家`,
@@ -163,25 +195,17 @@ export function App() {
       sub: p('点此看看旅途近况', 'Tap to check trip progress'),
       onClick: () => setRoute('outing'),
     };
-  } else if (availableGifts < 2) {
-    ribbon = {
-      tone: 'mint',
-      icon: 'gift',
-      title: p(`再做 ${2 - availableGifts} 件伴手礼`, `Craft ${2 - availableGifts} more gift${2 - availableGifts > 1 ? 's' : ''}`),
-      sub: p('去百宝箱做两件小礼物就能结伴串门啦', 'Make 2 little gifts to go on a pair hangout'),
-      onClick: () => setRoute('items'),
-    };
   } else {
     ribbon = {
       tone: 'honey',
       icon: 'sparkle',
       title: p(`${pet.name}今天精神头十足`, `${pet.name} is itching to wander`),
-      sub: p('挑两件小礼物送它出门串门吧', 'Pack two gifts and send them out'),
+      sub: p('空手或带上伴手礼，随缘或约好友一起出门吧', 'Go empty-handed or with gifts—random or with a friend!'),
       onClick: () => setRoute('outing'),
     };
   }
 
-  const anyModalOpen = Boolean(route || openItem || openEncounter);
+  const anyModalOpen = Boolean(route || visitUid || openItem || openEncounter);
 
   return (
     <div className={anyModalOpen ? 'game-viewport modal-open' : 'game-viewport'} data-sky={sky}>
@@ -242,6 +266,19 @@ export function App() {
               {me.unread > 0 && <span className="hud-badge">{me.unread > 99 ? '99+' : me.unread}</span>}
             </span>
             <span className="hud-orb-label">{p('信箱', 'Mail')}</span>
+          </button>
+
+          <button
+            type="button"
+            className="hud-orb"
+            onClick={() => openFriends(me.pending_friends > 0 ? 'inbox' : 'friends')}
+            aria-label={p(`街坊好友，${me.pending_friends} 条待处理`, `Neighbors, ${me.pending_friends} pending`)}
+          >
+            <span className="hud-orb-circle">
+              <Icon name="friends" size={21} />
+              {me.pending_friends > 0 && <span className="hud-badge">{me.pending_friends > 99 ? '99+' : me.pending_friends}</span>}
+            </span>
+            <span className="hud-orb-label">{p('街坊', 'Friends')}</span>
           </button>
 
           <button
@@ -399,21 +436,38 @@ export function App() {
           title={out ? p(`${pet.name}的出门记录`, `${pet.name}'s Trip`) : p('收拾小包袱出门', 'Pack for a Stroll')}
           sub={out
             ? p('等故事写好，它就会捧着战利品和八卦跑回家', 'Once the tale wraps up, they will trot home with loot & gossip')
-            : p('选好出门方式、装上伴手礼，临走再塞张小叮嘱', 'Pick a mode, pack gifts, and slip in a parting tip')}
+            : p('随缘偶遇或约上好友，0~3 件伴手礼随心装', 'Roam randomly or invite a friend—pack 0–3 gifts as you like')}
           icon={out ? 'compass' : 'door'}
           iconTone={out ? 'sky' : 'honey'}
-          onClose={() => setRoute(null)}
+          onClose={() => { setRoute(null); setOutingPresetTarget(null); setOutingPresetInvite(null); }}
         >
           <OutingPanel
             me={me}
             room={room}
+            presetTargetUid={outingPresetTarget}
+            presetInvite={outingPresetInvite}
+            onClearPreset={() => { setOutingPresetTarget(null); setOutingPresetInvite(null); }}
             onChanged={refresh}
             notify={notify}
             onEarn={() => setRoute('food')}
             onGoItems={() => setRoute('items')}
             onGoBoard={() => setRoute('board')}
+            onGoFriends={() => openFriends('friends')}
           />
         </Modal>
+      )}
+
+      {route === 'friends' && (
+        <FriendsModal
+          initialTab={friendsTab}
+          onClose={() => { setRoute(null); void refresh(); }}
+          onChanged={refresh}
+          onVisitRoom={(uid) => { setRoute(null); setVisitUid(uid); }}
+          onPlanOutingWith={planOutingWith}
+          onRespondInvite={respondToInvite}
+          onOpenEncounter={(id) => { setRoute(null); setOpenEncounter(id); }}
+          notify={notify}
+        />
       )}
 
       {route === 'diary' && (
@@ -498,6 +552,9 @@ export function App() {
           onClose={() => { setRoute(null); void refresh(); }}
           onOpenEncounter={(id) => { setRoute(null); setOpenEncounter(id); }}
           onOpenItem={(id) => { setRoute(null); setOpenItem(id); }}
+          onOpenFriends={(tab) => openFriends(tab ?? 'inbox')}
+          onOpenOuting={() => setRoute('outing')}
+          onVisitRoom={(uid) => { setRoute(null); setVisitUid(uid); }}
         />
       )}
 
@@ -509,6 +566,17 @@ export function App() {
           status={login}
           result={result}
           onLogout={() => void auth.logout().catch(e => notify(e.message))}
+        />
+      )}
+
+      {visitUid && (
+        <VisitRoomModal
+          hostUid={visitUid}
+          onClose={() => setVisitUid(null)}
+          onOpenItem={(id) => setOpenItem(id)}
+          onPlanOutingWith={planOutingWith}
+          onChanged={refresh}
+          notify={notify}
         />
       )}
 
@@ -525,6 +593,9 @@ export function App() {
         <EncounterModal
           encounterId={openEncounter}
           onClose={() => { setOpenEncounter(null); void refresh(); }}
+          onVisitRoom={(uid) => { setOpenEncounter(null); setVisitUid(uid); }}
+          onPlanOutingWith={(uid) => { setOpenEncounter(null); planOutingWith(uid); }}
+          notify={notify}
         />
       )}
 

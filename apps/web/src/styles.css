@@ -2884,3 +2884,193 @@ code.block.dim {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ═══════════════════════════════════════════════════════
+   好友系统、约伴出行、只读串门与像素脚印样式
+   ═══════════════════════════════════════════════════════ */
+.friend-top-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(240px, 1.4fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.house-code-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--cream-warm);
+  border: 2px solid var(--border);
+}
+.house-code-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+  margin-top: 2px;
+}
+.house-search-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 18px;
+  background: #fff;
+  border: 2px solid var(--border);
+}
+.house-search-form input {
+  min-height: 38px;
+  padding: 6px 12px;
+}
+
+.friend-card {
+  list-style: none;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: #fff;
+  border: 2px solid var(--border);
+  box-shadow: 0 3px 0 var(--oat);
+}
+.friend-card-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.friend-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.friend-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1.5px dashed var(--border);
+}
+.friend-outing-opts {
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--cream-warm);
+  border: 1.5px solid var(--border);
+}
+
+.privacy-card {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: #fff;
+  border: 2px solid var(--border);
+}
+.vis-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+  cursor: pointer;
+}
+.check-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--mint-deep);
+  flex: none;
+}
+
+.companion-card {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #fffdf6 0%, var(--cream-warm) 100%);
+  border: 2px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.visit-stage {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 4px;
+}
+.diorama-wrap.compact {
+  margin: 0 auto;
+}
+.room-journey-card.readonly {
+  cursor: default;
+  pointer-events: none;
+}
+.visit-bio-row {
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: #fff;
+  border: 1.5px solid var(--border);
+}
+.sticker-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.sticker-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 8px;
+  border-radius: 16px;
+  background: #fff;
+  border: 2px solid var(--border);
+  box-shadow: 0 3px 0 var(--border);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.18s var(--spring), border-color 0.16s ease, background 0.16s ease;
+}
+.sticker-btn:hover:not(:disabled) {
+  background: var(--honey-soft);
+  border-color: var(--honey);
+  transform: translateY(-2px);
+}
+.sticker-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.97);
+}
+.sticker-emoji {
+  font-size: 22px;
+  line-height: 1.1;
+}
+.footprint-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.footprint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: #fff;
+  border: 1.5px solid var(--border);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+@media (max-width: 720px) {
+  .friend-top-grid { grid-template-columns: 1fr; }
+  .sticker-bar { grid-template-columns: repeat(2, 1fr); }
+}

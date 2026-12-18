@@ -36,6 +36,8 @@ export function DiaryPanel({ onOpen }: { onOpen: (id: string) => void }) {
                 <span className="title" style={{ display: 'block' }}>
                   {e.title}
                   {!e.rated && <span className="tag coral">{p('新篇', 'New')}</span>}
+                  {e.guest_mode && <span className="tag mint">{p('敲门兜风', 'Guest Stroll')}</span>}
+                  {!e.guest_mode && e.outing_relation === 'friend_invite' && <span className="tag">{p('好友约伴', 'Friend Hangout')}</span>}
                   {e.bilingual_mode && <span className="tag lavender">{p('双语奇遇', 'Bilingual')}</span>}
                 </span>
                 <span className="excerpt clip">{e.hook}</span>

@@ -1,11 +1,12 @@
-// 小木屋信箱弹窗：宠物归家、礼物易手、写手抢先看和温和的迷路退款通知。
+// 小木屋信箱弹窗：宠物归家、礼物易手、写手抢先看、好友结缘、约伴纸条、客串惊喜与串门脚印通知。
 
 import { useEffect, useState } from 'react';
-import { formatFood, type Lang } from '@pets/shared';
+import { formatFood, type FootprintSticker, type Lang } from '@pets/shared';
 import { api, type Notification } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { Modal } from './Modal.tsx';
 import { Icon, type IconName } from './Icon.tsx';
+import { STICKER_META } from './FriendsModal.tsx';
 
 function describe(n: Notification, lang: Lang): { text: string; icon: IconName; badgeCls: string } {
   const pl = n.payload;
@@ -44,6 +45,15 @@ function describe(n: Notification, lang: Lang): { text: string; icon: IconName; 
         badgeCls: 'journal-entry-badge lavender',
       };
     case 'pet_lost':
+      if (pl.reason === 'guest_unavailable') {
+        return {
+          text: en
+            ? 'Your friend\'s cottage wasn\'t available for a guest stroll right now—your 2 Treats were refunded in full!'
+            : '好友小屋暂时不方便敲门兜风，小家伙先回家啦，2 份干粮已全额退回！',
+          icon: 'home',
+          badgeCls: 'journal-entry-badge mail',
+        };
+      }
       if (pl.reason === 'no_writer') {
         return {
           text: en
@@ -60,11 +70,110 @@ function describe(n: Notification, lang: Lang): { text: string; icon: IconName; 
         icon: 'compass',
         badgeCls: 'journal-entry-badge mail',
       };
+    case 'friend_request':
+      return {
+        text: en
+          ? `${pl.from_pet_name ? `${pl.from_pet_name} (${pl.from_nickname})` : pl.from_nickname} wants to be neighborhood friends!`
+          : `${pl.from_pet_name ? `${pl.from_pet_name}（${pl.from_nickname}）` : pl.from_nickname} 想和你结为街坊好友！`,
+        icon: 'friends',
+        badgeCls: 'journal-entry-badge mint',
+      };
+    case 'friend_accepted':
+      return {
+        text: en
+          ? `${pl.from_pet_name ? `${pl.from_pet_name} (${pl.from_nickname})` : pl.from_nickname} accepted your friend request—go visit or plan an outing!`
+          : `${pl.from_pet_name ? `${pl.from_pet_name}（${pl.from_nickname}）` : pl.from_nickname} 同意了结缘申请，快去串门或约出门吧！`,
+        icon: 'friends',
+        badgeCls: 'journal-entry-badge mint',
+      };
+    case 'outing_invite':
+      return {
+        text: en
+          ? `${pl.from_pet_name} (${pl.from_nickname}) sent an outing invite${pl.note ? `: "${pl.note}"` : '!'}`
+          : `${pl.from_pet_name}（${pl.from_nickname}）寄来一张约伴纸条${pl.note ? `：「${pl.note}」` : '，约你家小家伙出门！'}`,
+        icon: 'door',
+        badgeCls: 'journal-entry-badge',
+      };
+    case 'invite_accepted':
+      return {
+        text: en
+          ? `${pl.by_pet_name} (${pl.by_nickname}) joined your outing! Both pets are locked in waiting for a writer.`
+          : `${pl.by_pet_name}（${pl.by_nickname}）赴约啦！两只小家伙已经碰头，等写手动笔。`,
+        icon: 'sparkle',
+        badgeCls: 'journal-entry-badge mint',
+      };
+    case 'invite_fallback': {
+      const target = pl.target_pet_name || (en ? 'your friend' : '好友');
+      const declined = pl.reason === 'declined';
+      if (pl.mode === 'refund') {
+        return {
+          text: en
+            ? `${declined ? `${target} couldn't make it` : `Invite to ${target} expired`}, so your pet came home with a full refund.`
+            : `${declined ? `${target} 暂时没空` : `等 ${target} 的约伴纸条到期了`}，小家伙已回家并全额退回干粮。`,
+          icon: 'compass',
+          badgeCls: 'journal-entry-badge mail',
+        };
+      }
+      return {
+        text: en
+          ? `${declined ? `${target} couldn't make it` : `Invite to ${target} expired`}—your pet wandered onto the open street to meet someone new!`
+          : `${declined ? `${target} 暂时没空` : `等 ${target} 没等到`}，小家伙已自己溜去街角随缘串门啦！`,
+        icon: 'compass',
+        badgeCls: 'journal-entry-badge',
+      };
+    }
+    case 'partner_recalled':
+      if (pl.mode === 'refund') {
+        return {
+          text: en
+            ? `${pl.by_pet_name || 'Your friend'} headed back before the story started—your pet came home with a full refund.`
+            : `${pl.by_pet_name || '好友'}在写手动笔前临时回家了，你的小家伙也已全额退粮回家。`,
+          icon: 'compass',
+          badgeCls: 'journal-entry-badge mail',
+        };
+      }
+      return {
+        text: en
+          ? `${pl.by_pet_name || 'Your friend'} headed back early—your pet switched to open stroll (free recall available anytime before writing starts).`
+          : `${pl.by_pet_name || '好友'}临时提前回家了，你的小家伙已转去街角随缘串门（动笔前可随时免费召回）。`,
+        icon: 'compass',
+        badgeCls: 'journal-entry-badge',
+      };
+    case 'guest_outing_done':
+      return {
+        text: en
+          ? `Surprise! ${pl.by_pet_name} (${pl.by_nickname}) treated your pet to a stroll: ${pl.hook}`
+          : `惊喜手账！${pl.by_pet_name}（${pl.by_nickname}）请客敲门拉你家小家伙去兜风啦：${pl.hook}`,
+        icon: 'sparkle',
+        badgeCls: 'journal-entry-badge mint',
+      };
+    case 'room_footprint': {
+      const st = STICKER_META[pl.sticker as FootprintSticker] ?? STICKER_META.paw;
+      return {
+        text: en
+          ? `${pl.from_pet_name ? `${pl.from_pet_name} (${pl.from_nickname})` : pl.from_nickname} visited your cottage and left "${st.emoji} ${st.en}"!`
+          : `${pl.from_pet_name ? `${pl.from_pet_name}（${pl.from_nickname}）` : pl.from_nickname} 来你小木屋串门，留下了「${st.emoji} ${st.zh}」！`,
+        icon: 'home',
+        badgeCls: 'journal-entry-badge mint',
+      };
+    }
   }
 }
 
-export function Notifications({ onClose, onOpenEncounter, onOpenItem }: {
-  onClose: () => void; onOpenEncounter: (id: string) => void; onOpenItem: (id: string) => void;
+export function Notifications({
+  onClose,
+  onOpenEncounter,
+  onOpenItem,
+  onOpenFriends,
+  onOpenOuting,
+  onVisitRoom,
+}: {
+  onClose: () => void;
+  onOpenEncounter: (id: string) => void;
+  onOpenItem: (id: string) => void;
+  onOpenFriends: (tab?: 'friends' | 'met' | 'inbox') => void;
+  onOpenOuting: () => void;
+  onVisitRoom: (uid: string) => void;
 }) {
   const { lang, p, fmtDateTime } = useI18n();
   const [list, setList] = useState<Notification[] | null>(null);
@@ -77,14 +186,25 @@ export function Notifications({ onClose, onOpenEncounter, onOpenItem }: {
   }, []);
 
   function open(n: Notification) {
-    if ((n.kind === 'pet_returned' || n.kind === 'preview_ready') && n.payload.encounter_id) onOpenEncounter(n.payload.encounter_id);
-    else if (n.kind === 'item_moved') onOpenItem(n.payload.item_id);
+    if ((n.kind === 'pet_returned' || n.kind === 'preview_ready' || n.kind === 'guest_outing_done') && n.payload.encounter_id) {
+      onOpenEncounter(n.payload.encounter_id);
+    } else if (n.kind === 'item_moved' && n.payload.item_id) {
+      onOpenItem(n.payload.item_id);
+    } else if (n.kind === 'friend_request' || n.kind === 'outing_invite') {
+      onOpenFriends('inbox');
+    } else if (n.kind === 'friend_accepted') {
+      onOpenFriends('friends');
+    } else if (n.kind === 'invite_accepted' || n.kind === 'invite_fallback' || n.kind === 'partner_recalled') {
+      onOpenOuting();
+    } else if (n.kind === 'room_footprint' && n.payload.from_uid) {
+      onVisitRoom(n.payload.from_uid);
+    }
   }
 
   return (
     <Modal
       title={p('小木屋信箱', 'Cottage Mailbox')}
-      sub={p('宠物归家、礼物易手和帮写稿费都会悄悄寄信告诉你', 'Homecomings, gift sightings, and workshop rewards land right here')}
+      sub={p('宠物归家、约伴纸条、惊喜兜风与串门脚印都会寄信告诉你', 'Homecomings, friend invites, surprise strolls, and cottage footprints land here')}
       icon="mail"
       iconTone="coral"
       narrow

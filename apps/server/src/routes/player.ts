@@ -4,14 +4,19 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  FRIEND_PAIR_OUTINGS_PER_DAY, GUEST_OUTING_COST_GRAINS, GUEST_OUTINGS_RECEIVED_PER_DAY,
   LIMITS, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE,
-  type Lang,
+  type Lang, type OutingRelation, type RoomVisibility,
 } from '@pets/shared';
 import { requireUser, type UserRow } from '../auth.ts';
 import { hashToken, newId, newToken, utcDay } from '../db.ts';
 import { loginRoutes } from './login.ts';
 import { claimPantry, creditSocial, HttpError, maybeSubsidize, nextDayAt, pantryState, spendGrains } from '../economy.ts';
 import { placeRandomly, type Engine } from '../engine.ts';
+import { relationshipKey, type OutingRow } from '../context.ts';
+import {
+  areFriends, canVisitRoom, countGuestOutingsReceivedToday, countPairOutingsToday, friendshipStatus, isBlocked,
+} from '../friends.ts';
 import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
 import { checkUpload, type StorageProvider } from '../storage.ts';
 import { SYSTEM_UID_WORLD } from '../seed.ts';
@@ -48,10 +53,15 @@ const ItemPatch = z.object({
 
 const OutingBody = z.object({
   mode: z.enum(['pair', 'solo']),
-  item_ids: z.array(z.string()).max(3),
+  item_ids: z.array(z.string()).max(3).default([]),
   secret_id: z.string().nullable().optional(),
   tip: z.string().trim().max(LIMITS.tip).nullable().optional(),
   lang: z.enum(['zh', 'en']).optional(),
+  target_uid: z.string().max(64).nullable().optional(),
+  target_mode: z.enum(['invite', 'guest']).nullable().optional(),
+  invite_note: z.string().trim().max(LIMITS.inviteNote).nullable().optional(),
+  fallback_to_public: z.boolean().optional(),
+  invite_id: z.string().max(64).nullable().optional(),
 });
 
 const Placements = z.object({
@@ -132,16 +142,39 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   loginRoutes(app, db, config, (lang, nickname) => checkText(lang, { nickname }));
 
-  function playerState(user: UserRow) {
+  function playerState(user: UserRow, lang: Lang) {
     const now = Date.now();
+    if (engine.expireFriendInvites(now)) engine.notifyWork();
     engine.completeReturns(now, user.uid);
     const rationArrived = maybeSubsidize(db, user.uid, now);
-    const fresh = db.get<UserRow>(`SELECT uid, nickname, food_grains, reputation, trust_tier FROM users WHERE uid = ?`, user.uid)!;
+    db.run(`UPDATE users SET last_lang = ? WHERE uid = ? AND (last_lang IS NULL OR last_lang != ?)`, lang, user.uid, lang);
+    const fresh = db.get<UserRow & { house_code: string | null; room_visibility: RoomVisibility; allow_guest_outing: number }>(
+      `SELECT uid, nickname, food_grains, reputation, trust_tier, house_code, room_visibility, allow_guest_outing FROM users WHERE uid = ?`,
+      user.uid,
+    )!;
     const unread = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM notifications WHERE uid = ? AND read_at IS NULL`, user.uid)!.n;
-    return { ...fresh, pet: formatPet(myPet(user.uid)) ?? null, unread, ration_arrived: rationArrived, pantry_ready: pantryState(db, user.uid, now).can_claim };
+    const pendingReqs = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM friendships WHERE (user_low = ? OR user_high = ?) AND status = 'pending' AND initiator_uid != ?`,
+      user.uid, user.uid, user.uid,
+    )!.n;
+    const pendingInvites = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM outing_invites i JOIN outings o ON o.outing_id = i.from_outing_id
+       WHERE i.to_uid = ? AND i.status = 'pending' AND i.expires_at > ? AND o.status = 'waiting'`,
+      user.uid, now,
+    )!.n;
+    return {
+      ...fresh,
+      allow_guest_outing: Boolean(fresh.allow_guest_outing),
+      pet: formatPet(myPet(user.uid)) ?? null,
+      unread,
+      pending_friends: pendingReqs + pendingInvites,
+      pending_invites: pendingInvites,
+      ration_arrived: rationArrived,
+      pantry_ready: pantryState(db, user.uid, now).can_claim,
+    };
   }
 
-  app.get('/api/me', async req => playerState(requireUser(db, req)));
+  app.get('/api/me', async req => playerState(requireUser(db, req), reqLang(req)));
 
   // ───── 干粮 ─────
 
@@ -235,9 +268,15 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
        WHERE owner_uid = ? ORDER BY created_at DESC`,
       user.uid,
     );
-    const outing = db.get<{ outing_id: string; encounter_id: string | null; status: string; mode: string; lang: Lang; started_at: number; return_at: number | null }>(
-      `SELECT outing_id, encounter_id, status, mode, lang, started_at, return_at FROM outings
-       WHERE owner_uid = ? AND status != 'returned' ORDER BY started_at DESC LIMIT 1`,
+    const outing = db.get<{
+      outing_id: string; encounter_id: string | null; status: string; mode: string; lang: Lang;
+      started_at: number; return_at: number | null;
+      target_pet_id: string | null; target_mode: string | null; target_deadline_at: number | null;
+      fallback_to_public: number; free_recall: number; invite_id: string | null;
+    }>(
+      `SELECT outing_id, encounter_id, status, mode, lang, started_at, return_at,
+              target_pet_id, target_mode, target_deadline_at, fallback_to_public, free_recall, invite_id
+       FROM outings WHERE owner_uid = ? AND status != 'returned' ORDER BY started_at DESC LIMIT 1`,
       user.uid,
     );
     let progress = null;
@@ -248,17 +287,35 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       const enc = db.get<{ status: string }>(`SELECT status FROM encounters WHERE encounter_id = ?`, outing.encounter_id);
       progress = { ...progress, encounter_status: enc?.status };
     }
-    return { pet: pet ? { ...pet, placement: petPlacement } : null, items, secrets, outing: outing ? { ...outing, progress } : null };
+    const targetPetName = outing?.target_pet_id
+      ? db.get<{ name: string }>(`SELECT name FROM pets WHERE pet_id = ?`, outing.target_pet_id)?.name ?? null
+      : null;
+    return {
+      pet: pet ? { ...pet, placement: petPlacement } : null,
+      items,
+      secrets,
+      outing: outing
+        ? {
+            ...outing,
+            fallback_to_public: Boolean(outing.fallback_to_public),
+            free_recall: Boolean(outing.free_recall),
+            target_pet_name: targetPetName,
+            progress,
+          }
+        : null,
+    };
   }
 
   app.get('/api/room', async req => {
     const user = requireUser(db, req);
-    engine.completeReturns(Date.now(), user.uid);
+    const now = Date.now();
+    if (engine.expireFriendInvites(now)) engine.notifyWork();
+    engine.completeReturns(now, user.uid);
     return roomState(user, formatPet(myPet(user.uid)));
   });
   app.get('/api/home', async req => {
     const user = requireUser(db, req);
-    const me = playerState(user);
+    const me = playerState(user, reqLang(req));
     return { me, room: roomState(user, me.pet) };
   });
 
@@ -411,16 +468,32 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const user = requireUser(db, req);
     const body = OutingBody.parse(req.body);
     const lang: Lang = body.lang ?? headerLang;
-    checkText(lang, { tip: body.tip });
+    checkText(lang, { tip: body.tip, invite_note: body.invite_note });
     const pet = myPet(user.uid);
     if (!pet) throw new HttpError(400, pickText(lang, '先迎接一只小伙伴吧', 'Adopt a pet first!'));
     const itemIds = [...new Set(body.item_ids)];
-    if (body.mode === 'pair' && (itemIds.length < 2 || itemIds.length > 3)) {
-      throw new HttpError(400, pickText(lang, '结伴串门要带 2 到 3 件伴手礼哦', 'Pack 2 to 3 gifts for a pair hangout!'));
+    if (body.invite_id && (body.target_uid || body.target_mode)) {
+      throw new HttpError(400, pickText(lang, '应约出门时不能再指定别的好友哦', 'Cannot combine invite_id with target_uid'));
     }
+    if ((body.target_uid || body.target_mode || body.invite_id) && body.mode !== 'pair') {
+      throw new HttpError(400, pickText(lang, '指定好友出行只能选结伴方式哦', 'Friend outings must use pair mode'));
+    }
+    if (body.target_uid && !body.target_mode) {
+      throw new HttpError(400, pickText(lang, '请选择约伴纸条或敲门请客兜风', 'Please pick invite or guest mode'));
+    }
+    if (body.target_mode && !body.target_uid) {
+      throw new HttpError(400, pickText(lang, '请先选定一位街坊好友', 'Please pick a friend first'));
+    }
+
     const now = Date.now();
     const outingId = newId('out');
+    let inviteIdCreated: string | null = null;
+    let pairedImmediately = false;
+    let shouldWake = true;
+
     db.tx(() => {
+      engine.expireFriendInvites(now);
+      db.run(`UPDATE users SET last_lang = ? WHERE uid = ?`, lang, user.uid);
       if (pet.status !== 'home' || db.get(`SELECT 1 FROM outings WHERE owner_uid = ? AND status != 'returned'`, user.uid)) {
         throw new HttpError(409, pickText(lang, '小家伙已经在外面溜达啦', 'Your pet is already out wandering!'));
       }
@@ -435,21 +508,243 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         const s = db.get<{ status: string }>(`SELECT status FROM secrets WHERE secret_id = ? AND owner_uid = ?`, body.secret_id, user.uid);
         if (!s || s.status !== 'home') throw new HttpError(400, pickText(lang, '这条八卦现在带不了', 'That gossip note cannot be packed right now'));
       }
+
+      const packAndSend = () => {
+        for (const id of itemIds) {
+          db.run(`INSERT INTO outing_items (outing_id, item_id) VALUES (?, ?)`, outingId, id);
+          db.run(`UPDATE items SET status = 'backpack' WHERE item_id = ?`, id);
+        }
+        if (body.secret_id) db.run(`UPDATE secrets SET status = 'carried' WHERE secret_id = ?`, body.secret_id);
+        db.run(`UPDATE pets SET status = 'wandering' WHERE pet_id = ?`, pet.pet_id);
+      };
+
+      /** 记下互锁时间：超时从配对这一刻重新起算，双方一致。 */
+      const markPaired = (partnerOutingId: string) => {
+        db.run(`UPDATE outings SET paired_at = ? WHERE outing_id IN (?, ?)`, now, outingId, partnerOutingId);
+      };
+
+      // ─── 分支 A：好友应约出门（同事务双向互锁为 invite_paired） ───
+      if (body.invite_id) {
+        const inv = db.get<{
+          invite_id: string; from_uid: string; to_uid: string; from_pet_id: string; to_pet_id: string;
+          from_outing_id: string; status: string; expires_at: number;
+        }>(`SELECT * FROM outing_invites WHERE invite_id = ? AND to_uid = ?`, body.invite_id, user.uid);
+        if (!inv) throw new HttpError(404, pickText(lang, '找不到这张约伴纸条', 'Outing invite not found'));
+        if (inv.status !== 'pending' || inv.expires_at <= now) {
+          throw new HttpError(409, pickText(lang, '这张约伴纸条已经过期或被取消啦', 'This outing invite has expired or was cancelled'));
+        }
+        if (!areFriends(db, user.uid, inv.from_uid) || isBlocked(db, user.uid, inv.from_uid)) {
+          throw new HttpError(403, pickText(lang, '只有互为街坊好友才能应约同行哦', 'You must still be friends to accept this invite'));
+        }
+        const outA = db.get<OutingRow>(
+          `SELECT * FROM outings WHERE outing_id = ? AND status = 'waiting' AND target_mode = 'invite_wait'`,
+          inv.from_outing_id,
+        );
+        if (!outA) {
+          throw new HttpError(409, pickText(lang, '对方已经不等或已经出发啦', 'Your friend already moved on'));
+        }
+        const cost = OUTING_COST_GRAINS.pair;
+        spendGrains(db, user.uid, cost, 'outing', outingId, now, lang);
+        db.run(
+          `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
+           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?)`,
+          outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
+          inv.from_pet_id, outA.outing_id, inv.invite_id,
+        );
+        db.run(
+          `UPDATE outings SET target_mode = 'invite_paired', target_outing_id = ?, target_deadline_at = NULL WHERE outing_id = ?`,
+          outingId, outA.outing_id,
+        );
+        db.run(
+          `UPDATE outing_invites SET status = 'accepted', to_outing_id = ?, resolved_at = ? WHERE invite_id = ?`,
+          outingId, now, inv.invite_id,
+        );
+        markPaired(outA.outing_id);
+        packAndSend();
+        engine.notify(inv.from_uid, 'invite_accepted', {
+          invite_id: inv.invite_id, by_uid: user.uid, by_nickname: user.nickname, by_pet_name: pet.name,
+        }, now);
+        inviteIdCreated = inv.invite_id;
+        pairedImmediately = true;
+        return;
+      }
+
+      // ─── 分支 B：发起指定好友出行（双向约伴纸条 / 敲门请客兜风） ───
+      if (body.target_uid && body.target_mode) {
+        if (body.target_uid === user.uid) {
+          throw new HttpError(400, pickText(lang, '不能约自己家宠物出门哦', 'You cannot invite your own pet'));
+        }
+        if (!areFriends(db, user.uid, body.target_uid) || isBlocked(db, user.uid, body.target_uid)) {
+          throw new HttpError(403, pickText(lang, '先加为街坊好友才能指定一起出门哦', 'Add each other as friends first to plan a hangout'));
+        }
+        const targetUser = db.get<{ uid: string; nickname: string; allow_guest_outing: number }>(
+          `SELECT uid, nickname, allow_guest_outing FROM users WHERE uid = ? AND is_system = 0`, body.target_uid,
+        );
+        const targetPet = db.get<{ pet_id: string; name: string }>(`SELECT pet_id, name FROM pets WHERE owner_uid = ?`, body.target_uid);
+        if (!targetUser || !targetPet) {
+          throw new HttpError(404, pickText(lang, '好友还没领养宠物呢', 'Your friend has not adopted a pet yet'));
+        }
+
+        // B1. 敲门请客兜风（2 份干粮，零等待，不动对方物品）
+        if (body.target_mode === 'guest') {
+          if (!targetUser.allow_guest_outing) {
+            throw new HttpError(403, pickText(lang, '好友暂时关闭了「敲门请客兜风」开关，可以发约伴纸条试试', 'This friend turned off spontaneous guest hangouts—try sending an invite note instead'));
+          }
+          const pairCount = countPairOutingsToday(db, user.uid, targetUser.uid, pet.pet_id, targetPet.pet_id, now);
+          if (pairCount >= FRIEND_PAIR_OUTINGS_PER_DAY) {
+            throw new HttpError(429, pickText(
+              lang,
+              `今天已经和 ${targetPet.name} 指定出行满 ${FRIEND_PAIR_OUTINGS_PER_DAY} 次啦，明天再来敲门吧`,
+              `You already planned ${FRIEND_PAIR_OUTINGS_PER_DAY} outings with ${targetPet.name} today—try again tomorrow!`,
+            ));
+          }
+          const guestCount = countGuestOutingsReceivedToday(db, targetUser.uid, targetPet.pet_id, now);
+          if (guestCount >= GUEST_OUTINGS_RECEIVED_PER_DAY) {
+            throw new HttpError(429, pickText(
+              lang,
+              `${targetPet.name} 今天已经被好友们拉去兜风 ${GUEST_OUTINGS_RECEIVED_PER_DAY} 趟啦，让它歇会儿吧`,
+              `${targetPet.name} already went on ${GUEST_OUTINGS_RECEIVED_PER_DAY} guest strolls today—let them nap!`,
+            ));
+          }
+          spendGrains(db, user.uid, GUEST_OUTING_COST_GRAINS, 'outing', outingId, now, lang);
+          db.run(
+            `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'guest', NULL, NULL, NULL, 0, NULL)`,
+            outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, GUEST_OUTING_COST_GRAINS, now,
+            targetPet.pet_id,
+          );
+          packAndSend();
+          return;
+        }
+
+        // B2. 双向约伴纸条（1 份干粮）
+        // 如果对方已经给我发了一张待处理纸条，直接顺手应约配对（不重复扣次数）
+        const reverseInvite = db.get<{ invite_id: string; from_outing_id: string }>(
+          `SELECT i.invite_id, i.from_outing_id FROM outing_invites i
+           JOIN outings o ON o.outing_id = i.from_outing_id
+           WHERE i.from_uid = ? AND i.to_uid = ? AND i.status = 'pending' AND i.expires_at > ?
+             AND o.status = 'waiting' AND o.target_mode = 'invite_wait'
+           ORDER BY i.created_at DESC LIMIT 1`,
+          targetUser.uid, user.uid, now,
+        );
+        if (reverseInvite) {
+          const cost = OUTING_COST_GRAINS.pair;
+          spendGrains(db, user.uid, cost, 'outing', outingId, now, lang);
+          db.run(
+            `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, 0, ?)`,
+            outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
+            targetPet.pet_id, reverseInvite.from_outing_id, reverseInvite.invite_id,
+          );
+          db.run(
+            `UPDATE outings SET target_mode = 'invite_paired', target_outing_id = ?, target_deadline_at = NULL WHERE outing_id = ?`,
+            outingId, reverseInvite.from_outing_id,
+          );
+          db.run(
+            `UPDATE outing_invites SET status = 'accepted', to_outing_id = ?, resolved_at = ? WHERE invite_id = ?`,
+            outingId, now, reverseInvite.invite_id,
+          );
+          markPaired(reverseInvite.from_outing_id);
+          packAndSend();
+          engine.notify(targetUser.uid, 'invite_accepted', {
+            invite_id: reverseInvite.invite_id, by_uid: user.uid, by_nickname: user.nickname, by_pet_name: pet.name,
+          }, now);
+          inviteIdCreated = reverseInvite.invite_id;
+          pairedImmediately = true;
+          return;
+        }
+
+        const pairCount = countPairOutingsToday(db, user.uid, targetUser.uid, pet.pet_id, targetPet.pet_id, now);
+        if (pairCount >= FRIEND_PAIR_OUTINGS_PER_DAY) {
+          throw new HttpError(429, pickText(
+            lang,
+            `今天已经和 ${targetPet.name} 指定出行满 ${FRIEND_PAIR_OUTINGS_PER_DAY} 次啦，明天再来约吧`,
+            `You already planned ${FRIEND_PAIR_OUTINGS_PER_DAY} outings with ${targetPet.name} today—try again tomorrow!`,
+          ));
+        }
+
+        const cost = OUTING_COST_GRAINS.pair;
+        spendGrains(db, user.uid, cost, 'outing', outingId, now, lang);
+        const note = body.invite_note || null;
+        const fallback = body.fallback_to_public === false ? 0 : 1;
+        const newInvId = newId('inv');
+
+        // 如果好友正好已经在公海等伴（target_mode IS NULL），当场原子互锁秒配！
+        const targetWaitingPublic = db.get<OutingRow>(
+          `SELECT * FROM outings WHERE owner_uid = ? AND status = 'waiting' AND mode = 'pair' AND target_mode IS NULL LIMIT 1`,
+          targetUser.uid,
+        );
+        if (targetWaitingPublic) {
+          db.run(
+            `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+              target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
+             VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_paired', ?, NULL, NULL, ?, ?)`,
+            outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
+            targetPet.pet_id, targetWaitingPublic.outing_id, fallback, newInvId,
+          );
+          // 保留 pool_entered_at：好友中途召回时，对方能回到公海接着等
+          db.run(
+            `UPDATE outings SET target_pet_id = ?, target_mode = 'invite_paired', target_outing_id = ?,
+             target_deadline_at = NULL, invite_id = ? WHERE outing_id = ?`,
+            pet.pet_id, outingId, newInvId, targetWaitingPublic.outing_id,
+          );
+          db.run(
+            `INSERT INTO outing_invites (invite_id, from_uid, to_uid, from_pet_id, to_pet_id, from_outing_id, to_outing_id,
+              note, fallback_to_public, status, expires_at, created_at, resolved_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?)`,
+            newInvId, user.uid, targetUser.uid, pet.pet_id, targetPet.pet_id, outingId, targetWaitingPublic.outing_id,
+            note, fallback, now + config.friendWaitSec * 1000, now, now,
+          );
+          markPaired(targetWaitingPublic.outing_id);
+          packAndSend();
+          engine.notify(targetUser.uid, 'invite_accepted', {
+            invite_id: newInvId, by_uid: user.uid, by_nickname: user.nickname, by_pet_name: pet.name,
+          }, now);
+          inviteIdCreated = newInvId;
+          pairedImmediately = true;
+          return;
+        }
+
+        // 否则进入等友保护窗口（invite_wait），通知好友应约
+        const expiresAt = now + config.friendWaitSec * 1000;
+        db.run(
+          `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at,
+            target_pet_id, target_mode, target_outing_id, target_deadline_at, pool_entered_at, fallback_to_public, invite_id)
+           VALUES (?, ?, ?, 'pair', ?, ?, ?, ?, ?, ?, 'invite_wait', NULL, ?, NULL, ?, ?)`,
+          outingId, pet.pet_id, user.uid, lang, body.tip || null, body.secret_id ?? null, cost, now,
+          targetPet.pet_id, expiresAt, fallback, newInvId,
+        );
+        db.run(
+          `INSERT INTO outing_invites (invite_id, from_uid, to_uid, from_pet_id, to_pet_id, from_outing_id,
+            note, fallback_to_public, status, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          newInvId, user.uid, targetUser.uid, pet.pet_id, targetPet.pet_id, outingId,
+          note, fallback, expiresAt, now,
+        );
+        packAndSend();
+        engine.notify(targetUser.uid, 'outing_invite', {
+          invite_id: newInvId, from_uid: user.uid, from_nickname: user.nickname,
+          from_pet_name: pet.name, note, expires_at: expiresAt,
+        }, now);
+        inviteIdCreated = newInvId;
+        shouldWake = false;
+        return;
+      }
+
+      // ─── 分支 C：普通公海结伴 / 独行探险 ───
       spendGrains(db, user.uid, OUTING_COST_GRAINS[body.mode], 'outing', outingId, now, lang);
       db.run(
-        `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        outingId, pet.pet_id, user.uid, body.mode, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS[body.mode], now,
+        `INSERT INTO outings (outing_id, pet_id, owner_uid, mode, lang, tip_text, secret_id, food_spent, started_at, pool_entered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        outingId, pet.pet_id, user.uid, body.mode, lang, body.tip || null, body.secret_id ?? null, OUTING_COST_GRAINS[body.mode], now, now,
       );
-      for (const id of itemIds) {
-        db.run(`INSERT INTO outing_items (outing_id, item_id) VALUES (?, ?)`, outingId, id);
-        db.run(`UPDATE items SET status = 'backpack' WHERE item_id = ?`, id);
-      }
-      if (body.secret_id) db.run(`UPDATE secrets SET status = 'carried' WHERE secret_id = ?`, body.secret_id);
-      db.run(`UPDATE pets SET status = 'wandering' WHERE pet_id = ?`, pet.pet_id);
+      packAndSend();
     });
-    engine.notifyWork();
-    return { outing_id: outingId, lang };
+    if (shouldWake) engine.notifyWork();
+    return { outing_id: outingId, lang, invite_id: inviteIdCreated, paired_immediately: pairedImmediately };
   });
 
   app.post('/api/outings/recall', async (req) => {
@@ -461,19 +756,28 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   app.get('/api/encounters', async (req) => {
     const user = requireUser(db, req);
-    const mine = db.all<{ encounter_id: string; result_json: string; finished_at: number; side: string; rating_a: string | null; rating_b: string | null }>(
-      `SELECT e.encounter_id, e.result_json, e.finished_at, o.side, e.rating_a, e.rating_b FROM outings o
-       JOIN encounters e ON e.encounter_id = o.encounter_id
-       WHERE o.owner_uid = ? AND o.status = 'returned' AND e.status = 'done' ORDER BY e.finished_at DESC LIMIT 50`,
-      user.uid,
+    engine.completeReturns(Date.now(), user.uid);
+    const mine = db.all<{ encounter_id: string; result_json: string; finished_at: number; side: string; rating_a: string | null; rating_b: string | null; outing_relation: OutingRelation }>(
+      `SELECT encounter_id, result_json, finished_at, side, rating_a, rating_b, outing_relation FROM (
+         SELECT e.encounter_id, e.result_json, e.finished_at, o.side, e.rating_a, e.rating_b, e.outing_relation
+         FROM outings o
+         JOIN encounters e ON e.encounter_id = o.encounter_id
+         WHERE o.owner_uid = ? AND o.status = 'returned' AND e.status = 'done'
+         UNION ALL
+         SELECT e.encounter_id, e.result_json, e.finished_at, 'pet_b' AS side, e.rating_a, e.rating_b, e.outing_relation
+         FROM encounters e
+         JOIN outings oa ON oa.outing_id = e.outing_a_id
+         WHERE e.owner_b_uid = ? AND e.outing_b_id IS NULL AND e.status = 'done' AND oa.status = 'returned'
+       ) ORDER BY finished_at DESC LIMIT 50`,
+      user.uid, user.uid,
     );
-    const previews = db.all<{ encounter_id: string; result_json: string; finished_at: number }>(
-      `SELECT DISTINCT e.encounter_id, e.result_json, e.finished_at FROM jobs j
+    const previews = db.all<{ encounter_id: string; result_json: string; finished_at: number; outing_relation: OutingRelation }>(
+      `SELECT DISTINCT e.encounter_id, e.result_json, e.finished_at, e.outing_relation FROM jobs j
        JOIN workers w ON w.worker_id = j.done_by_worker JOIN encounters e ON e.encounter_id = j.encounter_id
        WHERE w.owner_uid = ? AND e.status = 'done' ORDER BY e.finished_at DESC LIMIT 50`,
       user.uid,
     );
-    const brief = (r: { encounter_id: string; result_json: string; finished_at: number }, side?: string) => {
+    const brief = (r: { encounter_id: string; result_json: string; finished_at: number; outing_relation?: OutingRelation }, side?: string) => {
       const res = JSON.parse(r.result_json);
       return {
         encounter_id: r.encounter_id,
@@ -481,6 +785,8 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
         kind: res.kind,
         lang: res.lang ?? 'zh',
         bilingual_mode: Boolean(res.bilingual_mode),
+        outing_relation: res.outing_relation ?? r.outing_relation ?? 'random',
+        guest_mode: Boolean(res.guest_mode ?? (r.outing_relation === 'friend_guest')),
         location: res.location.name,
         hook: side ? res.diaries[side]?.hook : res.diaries.pet_a?.hook,
         finished_at: r.finished_at,
@@ -495,7 +801,13 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   app.get<{ Params: { id: string } }>('/api/encounters/:id', async (req) => {
     const lang = reqLang(req);
     const user = requireUser(db, req);
-    const enc = db.get<{ encounter_id: string; status: string; result_json: string | null; pet_a_id: string; pet_b_id: string | null; rating_a: string | null; rating_b: string | null; context_json: string }>(
+    engine.completeReturns(Date.now(), user.uid);
+    const enc = db.get<{
+      encounter_id: string; kind: 'pair' | 'solo'; outing_relation: OutingRelation; status: string;
+      result_json: string | null; outing_a_id: string; outing_b_id: string | null;
+      pet_a_id: string; pet_b_id: string | null; owner_a_uid: string; owner_b_uid: string | null;
+      rating_a: string | null; rating_b: string | null; context_json: string;
+    }>(
       `SELECT * FROM encounters WHERE encounter_id = ?`, req.params.id,
     );
     if (!enc || enc.status !== 'done' || !enc.result_json) {
@@ -504,19 +816,32 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const outing = db.get<{ side: string; status: string }>(
       `SELECT side, status FROM outings WHERE encounter_id = ? AND owner_uid = ?`, enc.encounter_id, user.uid,
     );
+    const isGuestB = !outing && enc.owner_b_uid === user.uid && !enc.outing_b_id;
+    const guestReady = isGuestB
+      && Boolean(db.get(`SELECT 1 FROM outings WHERE outing_id = ? AND status = 'returned'`, enc.outing_a_id));
     const worked = db.get(
       `SELECT 1 FROM jobs j JOIN workers w ON w.worker_id = j.done_by_worker WHERE j.encounter_id = ? AND w.owner_uid = ?`,
       enc.encounter_id, user.uid,
     );
     let role: 'owner' | 'preview';
-    if (outing && outing.status === 'returned') role = 'owner';
-    else if (worked) role = 'preview';
-    else if (outing) throw new HttpError(403, pickText(lang, '小家伙正往回赶，再等等就能拆信啦', 'Your pet is on the way home—check back soon!'));
-    else throw new HttpError(403, pickText(lang, '这不是你家的奇遇手账哦', 'This adventure belongs to another cottage'));
+    let ownerSide: 'pet_a' | 'pet_b' | null = null;
+    if (outing && outing.status === 'returned') {
+      role = 'owner';
+      ownerSide = outing.side as 'pet_a' | 'pet_b';
+    } else if (guestReady) {
+      role = 'owner';
+      ownerSide = 'pet_b';
+    } else if (worked) {
+      role = 'preview';
+    } else if (outing || isGuestB) {
+      throw new HttpError(403, pickText(lang, '小家伙正往回赶，再等等就能拆信啦', 'Your pet is on the way home—check back soon!'));
+    } else {
+      throw new HttpError(403, pickText(lang, '这不是你家的奇遇手账哦', 'This adventure belongs to another cottage'));
+    }
 
     const result = JSON.parse(enc.result_json);
     for (const side of ['pet_a', 'pet_b']) {
-      if (result.diaries[side] && !(role === 'owner' && outing?.side === side)) delete result.diaries[side].owner_only_os;
+      if (result.diaries[side] && !(role === 'owner' && ownerSide === side)) delete result.diaries[side].owner_only_os;
     }
     const icons: Record<string, string | null> = {};
     const petA = db.get<{ pixel_icon_url: string | null }>(`SELECT pixel_icon_url FROM pets WHERE pet_id = ?`, enc.pet_a_id);
@@ -529,9 +854,43 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     for (const id of itemIds) {
       icons[id] = db.get<{ pixel_icon_url: string | null }>(`SELECT pixel_icon_url FROM items WHERE item_id = ?`, id)?.pixel_icon_url ?? null;
     }
-    const side = role === 'owner' ? outing!.side : null;
-    const rating = side === 'pet_a' ? enc.rating_a : side === 'pet_b' ? enc.rating_b : null;
-    return { ...result, encounter_id: enc.encounter_id, viewer: { role, side, rating }, icons, item_names: names };
+
+    // 仅给当事主人返回同行伙伴信息（支持奇遇页一键结缘 & 串门），写手围观视角不暴露
+    let companion = null;
+    if (role === 'owner' && enc.kind === 'pair' && enc.owner_b_uid && enc.pet_b_id) {
+      const otherUid = ownerSide === 'pet_a' ? enc.owner_b_uid : enc.owner_a_uid;
+      const otherPetId = ownerSide === 'pet_a' ? enc.pet_b_id : enc.pet_a_id;
+      const otherUser = db.get<{ nickname: string; is_system: number }>(`SELECT nickname, is_system FROM users WHERE uid = ?`, otherUid);
+      const otherPet = db.get<{ name: string; pixel_icon_url: string | null }>(`SELECT name, pixel_icon_url FROM pets WHERE pet_id = ?`, otherPetId);
+      if (otherUser && !otherUser.is_system && otherPet) {
+        const [low, high] = relationshipKey(enc.pet_a_id, enc.pet_b_id);
+        const rel = db.get<{ type: string; encounter_count: number }>(
+          `SELECT type, encounter_count FROM relationships WHERE pet_low = ? AND pet_high = ?`, low, high,
+        ) ?? null;
+        companion = {
+          uid: otherUid,
+          nickname: otherUser.nickname,
+          pet_id: otherPetId,
+          pet_name: otherPet.name,
+          pixel_icon_url: otherPet.pixel_icon_url,
+          friendship: friendshipStatus(db, user.uid, otherUid),
+          can_visit_room: canVisitRoom(db, user.uid, otherUid).ok,
+          relationship: rel,
+        };
+      }
+    }
+
+    const rating = ownerSide === 'pet_a' ? enc.rating_a : ownerSide === 'pet_b' ? enc.rating_b : null;
+    return {
+      ...result,
+      outing_relation: result.outing_relation ?? enc.outing_relation ?? 'random',
+      guest_mode: Boolean(result.guest_mode ?? (enc.outing_relation === 'friend_guest')),
+      encounter_id: enc.encounter_id,
+      viewer: { role, side: ownerSide, rating },
+      companion,
+      icons,
+      item_names: names,
+    };
   });
 
   app.post<{ Params: { id: string } }>('/api/encounters/:id/rate', async (req) => {
@@ -541,8 +900,17 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const outing = db.get<{ side: string }>(
       `SELECT side FROM outings WHERE encounter_id = ? AND owner_uid = ? AND status = 'returned'`, req.params.id, user.uid,
     );
-    if (!outing) throw new HttpError(403, pickText(lang, '只有宠物主人才能评价这篇日记', 'Only the pet\'s human can rate this story'));
-    const col = outing.side === 'pet_a' ? 'rating_a' : 'rating_b';
+    let side = outing?.side ?? null;
+    if (!side) {
+      const guestEnc = db.get<{ encounter_id: string }>(
+        `SELECT e.encounter_id FROM encounters e JOIN outings oa ON oa.outing_id = e.outing_a_id
+         WHERE e.encounter_id = ? AND e.owner_b_uid = ? AND e.outing_b_id IS NULL AND e.status = 'done' AND oa.status = 'returned'`,
+        req.params.id, user.uid,
+      );
+      if (guestEnc) side = 'pet_b';
+    }
+    if (!side) throw new HttpError(403, pickText(lang, '只有宠物主人才能评价这篇日记', 'Only the pet\'s human can rate this story'));
+    const col = side === 'pet_a' ? 'rating_a' : 'rating_b';
     const grains = db.tx(() => {
       const r = db.run(`UPDATE encounters SET ${col} = ? WHERE encounter_id = ? AND ${col} IS NULL`, value, req.params.id);
       if (!r.changes) throw new HttpError(409, pickText(lang, '已经评价过啦', 'You already rated this story'));
@@ -698,7 +1066,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       user.uid,
     );
     const queue = db.get<{ waiting: number; pending: number }>(
-      `SELECT (SELECT COUNT(*) FROM outings WHERE status = 'waiting') AS waiting,
+      `SELECT (SELECT COUNT(*) FROM outings WHERE status = 'waiting' AND (target_mode IS NULL OR target_mode != 'invite_wait')) AS waiting,
               (SELECT COUNT(*) FROM jobs WHERE status = 'pending') AS pending`,
     );
     return {

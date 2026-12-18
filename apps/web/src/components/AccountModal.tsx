@@ -1,7 +1,7 @@
 // 小屋钥匙卡弹窗：展示昵称、干粮、口碑和登录钥匙。
 
 import { useState } from 'react';
-import { formatFood } from '@pets/shared';
+import { formatFood, formatHouseCode } from '@pets/shared';
 import { api, auth, type LoginStatus, type Me } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { Modal } from './Modal.tsx';
@@ -47,6 +47,24 @@ export function AccountModal({ status, result, me, onClose, onLogout, notify }: 
           <span>{p('写手口碑', 'Writer Rep')}</span>
         </div>
       </div>
+
+      {me.house_code && (
+        <div className="house-code-card" style={{ marginBottom: 18 }}>
+          <div>
+            <div className="meta">{p('我的小屋门牌号（发给朋友就能搜到你）', 'My House Code (share with friends to connect)')}</div>
+            <div className="house-code-val">{formatHouseCode(me.house_code)}</div>
+          </div>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => void navigator.clipboard.writeText(formatHouseCode(me.house_code!))
+              .then(() => notify(p('门牌号已复制', 'House code copied')))
+              .catch(() => notify(p('请手动复制', 'Please copy manually')))}
+          >
+            <Icon name="copy" size={14} /> {p('复制', 'Copy')}
+          </button>
+        </div>
+      )}
 
       <div className="sec-head"><h3>{p('登录方式', 'Sign-in method')}</h3></div>
       {result === 'conflict' && <p className="err">{p('此身份已绑定其他小屋，无法合并。', 'This identity already belongs to another cottage.')}</p>}

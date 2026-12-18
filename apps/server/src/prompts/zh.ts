@@ -68,8 +68,15 @@ function petMaterial(p: PetBrief) {
 }
 
 function encounterMaterial(e: EncounterContext) {
+  const kindDesc = e.kind === 'solo'
+    ? '独行奇遇（宠物独自闯荡，偶遇街角 NPC）'
+    : e.guest_mode
+      ? '好友敲门请客兜风（pet_a 主动上门把好友 pet_b 拉出来闲逛，不交换真实随身物品）'
+      : e.outing_relation === 'friend_invite'
+        ? '好友双向约伴奇遇（两只熟宠约好在街角碰头）'
+        : '结伴奇遇（两只宠物偶遇）';
   const m: Record<string, unknown> = {
-    类型: e.kind === 'pair' ? '结伴奇遇（两只宠物偶遇）' : '独行奇遇（宠物独自闯荡，偶遇街角 NPC）',
+    类型: kindDesc,
     跨语言双语罗生门模式: e.bilingual_mode
       ? '【已开启】两只宠物来自不同语言的小家（一个习惯中文、一个习惯英文）！它们交流时天然带着“听懂一半、全靠比划和执念脑补”的喜剧错位，但偏偏在最关键的地方莫名对上了频道！'
       : '否（同语环境）',
@@ -77,6 +84,8 @@ function encounterMaterial(e: EncounterContext) {
   };
   if (e.pet_b) m.pet_b = petMaterial(e.pet_b);
   if (e.npc) m.npc = { 代号: 'npc', 名字: e.npc.name, 人物画像: e.npc.persona };
+  if (e.invite_note) m.约伴小纸条 = e.invite_note;
+  if (e.shared_history?.length) m.共同过往奇遇 = e.shared_history;
   if (e.relationship) {
     const label = RELATION_LABELS.zh[e.relationship.type as keyof typeof RELATION_LABELS.zh] ?? e.relationship.type;
     m.两者关系史 = {
@@ -153,6 +162,10 @@ ${card ? `【本候选专属导演风格轮盘——请切实揉进剧情骨架�
 
 ${e.bilingual_mode ? `【双语罗生门特别指示】
 pet_a 与 pet_b 来自中/英不同语言环境！请在大纲里巧妙利用“半懂不懂、手舞足蹈、把外语谐音曲解成自己执念”的笑点，但让它们最后在善意和食物/温暖上神奇地完全听懂了彼此。` : ''}
+${e.guest_mode ? `【好友敲门请客兜风开场】
+pet_a 专门跑去敲响好友 pet_b 的小屋门，硬把原本在家打盹的 pet_b 拽出来逛老街！写好“不请自来的热情 vs 被临时拉出门的嘴硬嫌弃”的反差感。` : ''}
+${e.invite_note ? `【约伴小纸条暗号】发起方留了张纸条，内容见素材里的「约伴小纸条」，可自然化作开场梗或被宠物离谱曲解。` : ''}
+${e.shared_history?.length ? `【老友重逢防重复】两只宠物之前已经共同经历过奇遇，必须从素材里的「共同过往奇遇」或关系史里自然回调至少一处，但走一条全新的冲突与笑点路线，绝不照抄旧套路！` : ''}
 
 具体字段要求：
 - title：像街坊八卦小报或绘本标题一样的奇遇名，有画面感、带反差萌，10 到 24 字。
@@ -164,12 +177,15 @@ pet_a 与 pet_b 来自中/英不同语言环境！请在大纲里巧妙利用“
 - callbacks：计划回应哪条过往记忆、说话习惯、关系史或物品流浪史（素材里完全没有可填 []）。
 - tip_response：如果主人给了临行叮嘱，宠物怎么理解（非常鼓励离谱曲解后歪打正着）。`;
 
+  const canTrade = e.kind === 'pair' && !e.guest_mode && e.pet_a.items.length > 0 && (e.pet_b?.items.length ?? 0) > 0;
   const tail = e.kind === 'pair'
-    ? `- trade：决定双方是否一换一交换随身物品。item_id 必须从双方“随身物品”里原样照抄，a_gives_item_id 属于 pet_a，b_gives_item_id 属于 pet_b。估价完全按宠物脑回路，兼顾物品心愿。不换则 happened=false 且两个 id 填 null。
-- sightings：宠物瞥见但没换走的对方物品（可选，最多 2 条，写宠物带偏见的吐槽）。
+    ? `${canTrade
+      ? '- trade：决定双方是否一换一交换随身物品。item_id 必须从双方“随身物品”里原样照抄，a_gives_item_id 属于 pet_a，b_gives_item_id 属于 pet_b。估价完全按宠物脑回路，兼顾物品心愿。不换则 happened=false 且两个 id 填 null。'
+      : `- trade：本场为${e.guest_mode ? '好友敲门请客客串' : '至少一方空手出门'}，不能交换真实随身物品！trade 必须填 {"happened":false,"a_gives_item_id":null,"b_gives_item_id":null,"reason":"……"}。强烈建议用路边烤红薯、干纸板、落叶、半块饼干等纯故事小道具推动喜剧与神转折！`}
+- sightings：宠物瞥见但没换走的对方随身物品（可选，最多 2 条，若对方没带物品则填 []）。
 
 输出 JSON 示例结构：
-{"title":"……","location_id":"……","scene_card":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","pet_b":"……"},"callbacks":["……"],"tip_response":{"pet_a":"……","pet_b":"……"},"trade":{"happened":true,"a_gives_item_id":"……","b_gives_item_id":"……","reason":"……"},"sightings":[{"pet":"pet_a","item_id":"……","note":"……"}]}`
+{"title":"……","location_id":"……","scene_card":"……","acts":[{"act":1,"beat":"……"},{"act":2,"beat":"……"},{"act":3,"beat":"……"}],"conflict":"……","twist":{"setup":"……","misdirection":"……","payoff":"……","warm_beat":"……"},"running_gag":"……","voice_blueprint":{"pet_a":"……","pet_b":"……"},"callbacks":["……"],"tip_response":{"pet_a":"……","pet_b":"……"},"trade":{"happened":${canTrade ? 'true' : 'false'},"a_gives_item_id":${canTrade ? '"……"' : 'null'},"b_gives_item_id":${canTrade ? '"……"' : 'null'},"reason":"……"},"sightings":[]}`
     : `- find：独行宠物可能带回一件东西（以下二选一，也可都不带）：
   1. 从“路边漂流物品”里捡一件，item_id 原样照抄。
   2. ${e.wild_item_allowed ? '由 NPC 送一件充满怪趣的野生物品，填 wild_item.name（不超过 12 字，别起太生硬）和 wild_item.description（40 到 140 字，有来历和怪细节）。' : '（今日野生物品名额已发完，wild_item 必须填 null）'}

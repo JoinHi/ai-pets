@@ -31,7 +31,10 @@ export type IconName =
   | 'play'
   | 'replay'
   | 'edit'
-  | 'bottle';
+  | 'bottle'
+  | 'friends'
+  | 'home'
+  | 'search';
 
 export function Icon({ name, size = 20, className }: { name: IconName; size?: number; className?: string }) {
   return (
@@ -258,6 +261,30 @@ function renderPath(name: IconName) {
         <>
           <path d="M10 3.5h4M10.5 3.5v3.2L7 11.2a4.5 4.5 0 0 0-.8 2.6v3.7a2.5 2.5 0 0 0 2.5 2.5h6.6a2.5 2.5 0 0 0 2.5-2.5v-3.7a4.5 4.5 0 0 0-.8-2.6l-3.5-4.5V3.5" fill="currentColor" fillOpacity="0.15" />
           <path d="M7 15c2-1 4 1 5 0s3-1 5 0" />
+        </>
+      );
+    case 'friends':
+      return (
+        <>
+          <circle cx="9" cy="8.5" r="3" fill="currentColor" fillOpacity="0.2" />
+          <path d="M3.8 18.8c1-2.6 2.9-3.9 5.2-3.9s4.2 1.3 5.2 3.9" />
+          <circle cx="16.2" cy="9.5" r="2.4" fill="currentColor" fillOpacity="0.14" />
+          <path d="M14.8 15.2c2.1.2 3.8 1.4 4.7 3.6" />
+        </>
+      );
+    case 'home':
+      return (
+        <>
+          <path d="M4 11.5 12 4.5l8 7" />
+          <path d="M6.2 10.2V19a1.5 1.5 0 0 0 1.5 1.5h8.6a1.5 1.5 0 0 0 1.5-1.5v-8.8" fill="currentColor" fillOpacity="0.14" />
+          <path d="M10.2 20.5v-5.2h3.6v5.2" />
+        </>
+      );
+    case 'search':
+      return (
+        <>
+          <circle cx="10.8" cy="10.8" r="6.3" fill="currentColor" fillOpacity="0.14" />
+          <path d="m15.6 15.6 4.4 4.4" strokeWidth={2.4} />
         </>
       );
   }
