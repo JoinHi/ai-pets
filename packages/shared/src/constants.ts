@@ -8,6 +8,12 @@ export const TOWN_NAME = { zh: '铃铛镇', en: 'Bellbrook' } as const;
 export const LANGS = ['zh', 'en'] as const;
 export type Lang = (typeof LANGS)[number];
 
+/** 部分客户端只接受用户直接提出的子 Agent 委派请求。 */
+export const MCP_HELP_REQUEST = {
+  zh: '开始助力铃铛镇。先用 my_stats 查询当前规则，按最新回执逐单助力。推荐独立模式且支持时，请每单新建一个不继承聊天记录的子 Agent 自行领单交稿，只回报进度。否则在当前对话处理。维护或达到上限时只完成已领任务。收到 stop 或我喊停时结束。',
+  en: 'Start helping Tails of Bellbrook. Check my_stats first and follow the latest receipts. When recommended and supported, use one fresh subagent per job without chat history. Have it claim, submit and report only progress. Otherwise work here. If paused or capped, only finish a held job. End on a stop receipt or when I ask.',
+} as const;
+
 /** 1 份干粮 = 100 粒（英文：1 Treat = 100 Crumbs）。所有余额、花费、奖励在服务端一律以最小单位记账。 */
 export const GRAINS_PER_FOOD = 100;
 export const SIGNUP_GRAINS = 300;

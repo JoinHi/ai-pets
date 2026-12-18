@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS registration_settings (
   total INTEGER NOT NULL,
   daily INTEGER NOT NULL
 );
+-- 仅追加，最新一行生效。版本 0 表示内置默认值，回滚也发布新版本。
+CREATE TABLE IF NOT EXISTS mcp_rule_versions (
+  version INTEGER PRIMARY KEY,
+  settings TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  restored_from INTEGER
+);
 CREATE TABLE IF NOT EXISTS invite_codes (
   id TEXT PRIMARY KEY,
   code_hash TEXT NOT NULL UNIQUE,
@@ -404,6 +411,7 @@ export class Db {
   /** 给旧数据库补上后来新增的列、回填门牌号、建立新列索引，并将旧版中文关系类型归一为规范键名。 */
   private migrate() {
     const add: [string, string, string][] = [
+      ['jobs', 'mcp_rules_version', 'INTEGER'],
       ['jobs', 'submit_tries', 'INTEGER NOT NULL DEFAULT 0'],
       ['jobs', 'review_feedback', 'TEXT'],
       ['pets', 'voice_notes_json', "TEXT NOT NULL DEFAULT '[]'"],

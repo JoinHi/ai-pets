@@ -119,11 +119,18 @@ export class Engine {
     this.events.emit('work');
   }
 
-  waitForWork(ms: number): Promise<void> {
+  waitForWork(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
-      const done = () => { clearTimeout(timer); this.events.off('work', done); resolve(); };
+      const done = () => {
+        clearTimeout(timer);
+        this.events.off('work', done);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
       const timer = setTimeout(done, ms);
       this.events.once('work', done);
+      signal?.addEventListener('abort', done, { once: true });
     });
   }
 

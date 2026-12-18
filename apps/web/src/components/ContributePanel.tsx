@@ -1,7 +1,7 @@
 // 故事小铺：柔和去工程化的双语持续助力看板 + MCP 三步引导 + 钥匙管理 + 抢先围观。
 
 import { useEffect, useRef, useState } from 'react';
-import { formatFood, type Lang } from '@pets/shared';
+import { formatFood, MCP_HELP_REQUEST, type Lang } from '@pets/shared';
 import { api, type EncounterBrief } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { Icon } from './Icon.tsx';
@@ -77,6 +77,7 @@ interface WorkersResponse {
   recent_done: RecentDoneInfo[];
   queue: { waiting: number; pending: number };
   mcp_jobs_per_hour: number;
+  mcp_rules: { version: number; maintenance: boolean; report_every: number; prefer_isolated_agent: boolean };
 }
 
 export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string; onOpenEncounter: (id: string) => void; notify: (m: string) => void }) {
@@ -154,6 +155,7 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
 
   const server = window.location.origin.replace(':5173', ':8787');
   const workers = data?.workers ?? [];
+  const rules = data?.mcp_rules;
   const mcpToken = address?.token;
   const mcpUrl = mcpToken ? `${server}/mcp/${mcpToken}` : `${server}/mcp/${p('<你的专属钥匙>', '<YOUR_HELPER_KEY>')}`;
   const setup = mcpSetup(client, mcpUrl, lang);
@@ -167,9 +169,9 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
   };
   const anyActive = Boolean(data?.active_job) || workers.some((w) => online(w));
 
-  const Code = ({ text, dim }: { text: string; dim?: boolean }) => (
+  const Code = ({ text, dim, wrap }: { text: string; dim?: boolean; wrap?: boolean }) => (
     <div className="code-wrap">
-      <code className={dim ? 'block dim' : 'block'}>{text}</code>
+      <code className={dim ? 'block dim' : 'block'} style={wrap ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>{text}</code>
       {!dim && (
         <button type="button" className="btn ghost xs" onClick={() => copy(text)}>
           <Icon name="copy" size={13} /> {p('复制', 'Copy')}
@@ -188,11 +190,13 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
                 <span className="assist-dot" aria-hidden />
                 {data.active_job
                   ? p(`正在帮忙写「${stageText(data.active_job.stage, data.active_job.part)}」`, `Writing "${stageText(data.active_job.stage, data.active_job.part)}"`)
-                  : anyActive
-                    ? p('小铺值班中 · 正等着下一篇故事', 'On duty · waiting for the next chapter')
-                    : p('待命中 · 对 AI 助手说「开始助力」就能连续帮写', 'Idle · tell your AI helper "start helping" to begin')}
+                  : rules?.maintenance
+                    ? p('小铺维护中 · 暂停接新单', 'Maintenance · new jobs paused')
+                    : anyActive
+                      ? p('小铺值班中 · 正等着下一篇故事', 'On duty · waiting for the next chapter')
+                      : p('待命中 · 对 AI 助手说「开始助力」就能连续帮写', 'Idle · tell your AI helper "start helping" to begin')}
               </span>
-              <span className="meta">{p('每 4 秒刷新', 'Refreshes every 4s')}</span>
+              <span className="meta">{p('每 10 秒刷新', 'Refreshes every 10s')}</span>
             </div>
             <div className="assist-metrics">
               <div className="assist-count">
@@ -237,8 +241,8 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
         <h3 className="panel-title">{p('让 AI 助手帮别家宠物写故事', 'Let Your AI Helper Write Stories')}</h3>
         <p className="lede">
           {p(
-            '在 Claude Code、Codex、Antigravity 等 AI 客户端里接上故事小铺的 MCP 服务，只要对它说「开始助力」，它就会自动接力写奇遇、实时报进度，顺便帮你赚满下次出门的干粮！',
-            'Connect the Story Workshop MCP server to Claude Code, Codex, or Antigravity. Just tell it "start helping" and it will continuously craft cozy tales for neighbors and earn you Treats!',
+            '在支持 MCP 的 AI 客户端里接上故事小铺，帮街坊写奇遇、赚干粮。接单规则更新后，原来的地址仍然能用。',
+            'Connect the Story Workshop to an MCP client to write adventures and earn Treats. Keep the same URL when the rules change.',
           )}
         </p>
 
@@ -278,13 +282,22 @@ export function ContributePanel({ uid, onOpenEncounter, notify }: { uid: string;
         {!mcpToken && <p className="hint">{p('生成地址后这里会自动填好，一键就能复制。', 'Generate your URL above to unlock one-click copy.')}</p>}
         {setup.note && <p className="hint">{setup.note}</p>}
 
-        <p className="step"><span className="num">3</span>{p('对它说一句', 'Say this to start')}</p>
-        <Code text={lang === 'en' ? 'start helping' : '开始助力'} />
+        <p className="step"><span className="num">3</span>{p('复制这段话给助手', 'Send this to your assistant')}</p>
+        <Code text={MCP_HELP_REQUEST[lang]} wrap />
+        {rules && (
+          <p className="hint">
+            {p(`助力规则 v${rules.version}`, `Workshop rules v${rules.version}`)} · {rules.maintenance
+              ? p('维护中，暂停接新单。已经领到的任务可以继续交稿。', 'New jobs are paused. You can finish a job already claimed.')
+              : rules.prefer_isolated_agent
+                ? p('推荐每单换一位独立写手，不支持时在当前对话里写。', 'Use a fresh writer per job when supported, or work in the current chat.')
+                : p('普通模式，在当前对话里逐单写。', 'Write one job at a time in the current chat.')}
+          </p>
+        )}
 
         <p className="hint" style={{ marginTop: 12 }}>
           {p(
-            `发出去后助手会自动接力帮写，每写完一小节就汇报一次，随时喊“停下”即可中止。这是纯写作任务，不需要运行命令或改文件。${data && data.mcp_jobs_per_hour > 0 ? ` 每账号每小时上限 ${data.mcp_jobs_per_hour} 单。` : ''}部分包月套餐对第三方用途有限制，请自行留意服务条款。`,
-            `Your assistant will loop automatically and report progress after each chapter; tell it to stop anytime. Pure writing only—no shell commands or file edits needed.${data && data.mcp_jobs_per_hour > 0 ? ` Cap: ${data.mcp_jobs_per_hour} jobs/hour across all your keys.` : ''} Please check your provider's terms for third-party usage.`,
+            `${rules ? `每完成 ${rules.report_every} 单汇报一次。` : ''}随时可以喊停。只写故事，无需运行命令或改文件。${data && data.mcp_jobs_per_hour > 0 ? `每账号每小时上限 ${data.mcp_jobs_per_hour} 单。` : ''}部分包月套餐对第三方用途有限制，请自行留意服务条款。`,
+            `${rules ? rules.report_every === 1 ? 'Reports after each job. ' : `Reports every ${rules.report_every} jobs. ` : ''}Stop anytime. No shell commands or file edits needed.${data && data.mcp_jobs_per_hour > 0 ? ` Cap: ${data.mcp_jobs_per_hour} jobs/hour across all your keys.` : ''} Please check your provider's terms for third-party usage.`,
           )}
         </p>
       </div>

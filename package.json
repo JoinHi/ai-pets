@@ -11,6 +11,7 @@
     "dev:server": "npm run dev -w @pets/server",
     "dev:web": "npm run dev -w @pets/web",
     "seed:demo": "npm run seed:demo -w @pets/server",
+    "mcp:rules": "node apps/server/src/manageMcpRules.ts",
     "worker": "node apps/worker/src/main.ts",
     "build": "npm run build -w @pets/web",
     "start": "npm run start -w @pets/server",

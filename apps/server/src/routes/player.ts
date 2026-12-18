@@ -21,6 +21,7 @@ import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
 import { checkUpload, type StorageProvider } from '../storage.ts';
 import { SYSTEM_UID_WORLD } from '../seed.ts';
 import { FIELD_LABELS, pickText, reqLang } from '../serverI18n.ts';
+import { mcpRules } from '../mcpRules.ts';
 import { localizedLocation, localizedNpc } from '../worldData.ts';
 
 const str = (max: number) => z.string().trim().min(1).max(max);
@@ -1017,6 +1018,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   app.get('/api/workers', async (req) => {
     const user = requireUser(db, req);
+    const rules = mcpRules(db, engine.config);
     const now = Date.now();
     const dayStart = Date.parse(`${utcDay(now)}T00:00:00Z`);
     const workers = db.all<{
@@ -1078,7 +1080,13 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       active_job: activeJob,
       recent_done: recentDone,
       queue,
-      mcp_jobs_per_hour: engine.config.mcpMaxJobsPerHour,
+      mcp_jobs_per_hour: rules.hourly_limit,
+      mcp_rules: {
+        version: rules.version,
+        maintenance: rules.maintenance,
+        report_every: rules.report_every,
+        prefer_isolated_agent: rules.prefer_isolated_agent,
+      },
     };
   });
 

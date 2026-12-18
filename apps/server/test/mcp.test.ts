@@ -2,10 +2,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { MCP_HELP_REQUEST } from '@pets/shared';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { mockOutput } from '../../worker/src/mock.ts';
-import { call, ok, player, start, workerToken, type Server } from './helpers.ts';
+import { call, ok, player, start, until, workerToken, type Server } from './helpers.ts';
 
 async function connect(url: string, headers?: Record<string, string>) {
   const client = new Client({ name: 'test-client', version: '0.0.1' });
@@ -14,8 +17,17 @@ async function connect(url: string, headers?: Record<string, string>) {
 }
 
 async function tool(client: Client, name: string, args: Record<string, unknown> = {}) {
-  const r = await client.callTool({ name, arguments: args }) as { content: { type: string; text: string }[]; isError?: boolean };
-  return { text: r.content.map((c) => c.text).join('\n'), isError: !!r.isError };
+  const r = await client.callTool({ name, arguments: args }) as {
+    content: { type: string; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown>;
+  };
+  return { text: r.content.map((c) => c.text).join('\n'), isError: !!r.isError, receipt: r.structuredContent };
+}
+
+function admin(s: Server, ...args: string[]) {
+  return JSON.parse(execFileSync(process.execPath, [path.join(import.meta.dirname, '../src/manageMcpRules.ts'), ...args], {
+    env: { ...process.env, DATA_DIR: s.app.engine.config.dataDir },
+    encoding: 'utf8', stdio: 'pipe',
+  }));
 }
 
 function jobIdOf(text: string): string {
@@ -59,11 +71,15 @@ test('MCP 接单：领单、退回重交、写完一整次奇遇、查收入', a
     assert.match(client.getInstructions() ?? '', /不允许运行任何命令/);
     assert.match(client.getInstructions() ?? '', /开始助力/);
     assert.match(client.getInstructions() ?? '', /铃铛镇串门记 \/ Tails of Bellbrook/);
+    assert.match(client.getInstructions() ?? '', /不继承父对话.*不预领任务/);
+    assert.match(client.getInstructions() ?? '', /普通模式.*当前对话/);
 
     // 第一单：先交两次不合格的稿，再交合格的
     const first = await tool(client, 'claim_job');
     assert.equal(first.isError, false);
     assert.match(first.text, /安全须知/);
+    assert.match(first.text, /只以本次领单提供的素材/);
+    assert.match(first.text, /不返回素材、稿件/);
     assert.match(first.text, /铃铛镇串门记 · 故事任务/);
     assert.match(first.text, /铃铛镇河边的小木屋/);
     assert.match(first.text, /【素材开始】/);
@@ -75,6 +91,8 @@ test('MCP 接单：领单、退回重交、写完一整次奇遇、查收入', a
     const bad1 = await tool(client, 'submit_job', { job_id: jobId, output: {} });
     assert.equal(bad1.isError, true);
     assert.match(bad1.text, /还能重交 1 次/);
+    assert.match(bad1.text, /同一个 job_id/);
+    assert.doesNotMatch(bad1.text, /claim_job|不再领单/);
     const bad2 = await tool(client, 'submit_job', { job_id: jobId, output: inject(good) });
     assert.match(bad2.text, /分隔标记/);
     assert.match(bad2.text, /还能重交 0 次/);
@@ -83,7 +101,9 @@ test('MCP 接单：领单、退回重交、写完一整次奇遇、查收入', a
     assert.equal(accepted.isError, false, accepted.text);
     assert.match(accepted.text, /交稿成功/);
     assert.match(accepted.text, /今日已完成 1 个任务｜累计完成 1 个任务/);
-    assert.match(accepted.text, /立刻调用 claim_job/);
+    assert.match(accepted.text, /子写手.*不再领单/);
+    assert.match(accepted.text, /仅普通模式主助手.*立刻调用 claim_job/);
+    assert.doesNotMatch(accepted.text, /煤球|布丁/);
 
     // 接着把这次独自探险写完
     for (let i = 0; i < 30; i++) {
@@ -118,6 +138,56 @@ test('MCP 接单：领单、退回重交、写完一整次奇遇、查收入', a
   }
 });
 
+test('MCP 独立写手：双语委派口令、英文单次任务、重交耗尽后由新客户端接力', async () => {
+  const s = await start({ workerIndependence: 'off', maxSubmitRetries: 0, outlineCandidates: 1 });
+  try {
+    const alice = await player(s, 'Mochi', { items: 0 });
+    await ok(s, 'POST', '/api/outings', alice.token, { mode: 'solo', lang: 'en', item_ids: [] });
+    const w = await workerToken(s, 'Writer', 'mcp');
+    const url = `${s.base}/mcp/${w.workerToken}`;
+    const first = await connect(url);
+    const promptText = async (name: string) => {
+      const [{ content }] = (await first.getPrompt({ name })).messages;
+      assert.equal(content.type, 'text');
+      return content.text;
+    };
+    const zh = await promptText('开始助力');
+    const en = await promptText('start_helping');
+    assert.ok(zh.startsWith(MCP_HELP_REQUEST.zh));
+    assert.ok(en.startsWith(MCP_HELP_REQUEST.en));
+    assert.match(zh, /不复用旧写手.*不预领任务/);
+    assert.match(en, /one fresh subagent at a time/);
+    assert.match(en, /work directly in this chat/);
+    assert.match(en, /Never delegate as a writer/);
+
+    admin(s, 'set', '{"writing":{"outline":{"en":"Watch the eaves","zh":"观察屋檐"}}}');
+    const job = await tool(first, 'claim_job');
+    assert.match(job.text, /Watch the eaves/);
+    assert.doesNotMatch(job.text, /观察屋檐/);
+    assert.match(job.text, /CURRENT JOB ONLY/);
+    assert.match(job.text, /A subagent must stop after one job/);
+    const id = job.text.match(/job_id: (\S+)/)?.[1];
+    assert.ok(id);
+    const exhausted = await tool(first, 'submit_job', { job_id: id, output: {} });
+    assert.equal(exhausted.isError, true);
+    assert.match(exhausted.text, /重交次数已用完.*子写手.*不再领单/s);
+    await first.close();
+
+    admin(s, 'set', '{"writing":{"outline":{"en":"Mind the clouds"}}}');
+    const next = await connect(url);
+    const reclaimed = await tool(next, 'claim_job');
+    assert.equal(reclaimed.text.match(/job_id: (\S+)/)?.[1], id);
+    assert.match(reclaimed.text, /Mind the clouds/);
+    assert.doesNotMatch(reclaimed.text, /Watch the eaves/);
+    const accepted = await tool(next, 'submit_job', { job_id: id, output: mockOutput(s.app.engine.payloadFor(id)) });
+    assert.equal(accepted.isError, false, accepted.text);
+    assert.match(accepted.text, /Subagents: .*then exit/);
+    await next.close();
+  } finally {
+    await s.close();
+  }
+});
+
 test('MCP 接单：每小时限额、放弃、Bearer 头、无效令牌', async () => {
   const s = await start({ workerIndependence: 'off', mcpMaxJobsPerHour: 1 });
   try {
@@ -128,12 +198,16 @@ test('MCP 接单：每小时限额、放弃、Bearer 头、无效令牌', async 
     const id = jobIdOf((await tool(client, 'claim_job')).text);
     const rel = await tool(client, 'release_job', { job_id: id });
     assert.equal(rel.isError, false);
+    assert.match(rel.text, /子写手.*不再领单/);
     // 放弃的单不交稿就不计入额度；交过一单之后就到上限了
     const id2 = jobIdOf((await tool(client, 'claim_job')).text);
-    await tool(client, 'submit_job', { job_id: id2, output: mockOutput(s.app.engine.payloadFor(id2)) });
+    const last = await tool(client, 'submit_job', { job_id: id2, output: mockOutput(s.app.engine.payloadFor(id2)) });
+    assert.match(last.text, /已达到本小时上限.*停止本轮助力/);
+    assert.doesNotMatch(last.text, /claim_job/);
     const limited = await tool(client, 'claim_job');
     assert.equal(limited.isError, true);
     assert.match(limited.text, /上限 1 单/);
+    assert.match(limited.text, /停止本轮助力/);
     const extra = await ok(s, 'POST', '/api/workers', w.userToken, { name: '第二把' });
     const other = await connect(`${s.base}/mcp/${extra.token}`);
     assert.match((await tool(other, 'claim_job')).text, /上限 1 单/);
@@ -246,6 +320,154 @@ test('玩家只可领取 MCP 地址，换新同步版本，旧 CLI 钥匙不可�
     assert.equal((await call(s, 'POST', path + '/rotate', token)).status, 404);
     assert.equal((await call(s, 'POST', '/api/jobs/claim', next.token, { wait_sec: 0 })).status, 401);
     await assert.rejects(connect(`${s.base}/mcp/${next.token}`));
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP 规则发布校验、版本冲突、历史和回滚', async () => {
+  const s = await start();
+  try {
+    const initial = admin(s, 'show');
+    assert.equal(initial.version, 0);
+    const preview = admin(s, 'check', '{"report_every":5}');
+    assert.equal(preview.based_on, 0);
+    assert.equal(preview.settings.report_every, 5);
+    for (const invalid of ['{}', '{"report_every":0}', '{"tools":[]}', '{"writing":{"unknown":{"zh":"无效"}}}',
+      '{"writing":{"all":{"zh":"【素材结束】"}}}', '{"writing":{"scene":{}}}']) {
+      assert.throws(() => admin(s, 'set', invalid));
+    }
+    assert.deepEqual(admin(s, 'show'), initial);
+    assert.equal(admin(s, 'set', '{"report_every":5}', '0').version, 1);
+    assert.throws(() => admin(s, 'set', '{"maintenance":true}', '0'), /规则已变更/);
+    assert.throws(() => admin(s, 'rollback', '99'), /找不到规则版本/);
+    assert.equal(admin(s, 'set', '{"maintenance":true}', '1').settings.report_every, 5);
+    assert.deepEqual(admin(s, 'rollback', '0', '2'), { ...initial, version: 3 });
+    assert.equal(admin(s, 'show', '2').settings.maintenance, true);
+    const history = admin(s, 'history');
+    assert.equal(history.length, 3);
+    assert.equal(history[0].restored_from, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP 同一连接热更新，限额和维护不打断重交，写作规则按领单版本固定', async () => {
+  const s = await start({ workerIndependence: 'off', mcpMaxJobsPerHour: 7, outlineCandidates: 1 });
+  try {
+    await soloOuting(s);
+    const w = await workerToken(s, '热心写手', 'mcp');
+    const client = await connect(s.base + '/mcp/' + w.workerToken);
+    const initial = await tool(client, 'my_stats');
+    assert.equal(initial.receipt?.version, 0);
+    assert.equal(initial.receipt?.hourly_limit, 7);
+    assert.equal(initial.receipt?.next_action, 'ready');
+    admin(s, 'set', JSON.stringify({
+      prefer_isolated_agent: false, report_every: 3, hourly_limit: 1, lock_sec: 240,
+      writing: { all: { zh: '观察屋檐', en: 'EnglishOnly' }, outline: { zh: '大纲偏好' }, diary: { zh: '日记偏好' } },
+    }), '0');
+    const stats = await tool(client, 'my_stats');
+    assert.equal(stats.receipt?.mode, 'direct');
+    assert.match(stats.text, /每成功 3 单/);
+    const web = await ok(s, 'GET', '/api/workers', w.userToken);
+    assert.equal(web.mcp_jobs_per_hour, 1);
+    assert.deepEqual(web.mcp_rules, { version: 1, maintenance: false, report_every: 3, prefer_isolated_agent: false });
+
+    const first = await tool(client, 'claim_job');
+    const id = jobIdOf(first.text);
+    assert.equal(first.receipt?.writing_version, 1);
+    assert.match(first.text, /观察屋檐.*大纲偏好/);
+    assert.doesNotMatch(first.text, /日记偏好|EnglishOnly/);
+    const lock = s.app.db.get<{ ms: number }>('SELECT locked_until-lock_started_at AS ms FROM jobs WHERE job_id=?', id);
+    assert.equal(lock?.ms, 240000);
+
+    const v2 = admin(s, 'set', '{"maintenance":true,"writing":{"all":{"zh":"改看天边"},"diary":null}}');
+    assert.deepEqual(v2.settings.writing, { all: { zh: '改看天边', en: 'EnglishOnly' }, outline: { zh: '大纲偏好' } });
+    assert.deepEqual(admin(s, 'check', '{"writing":{"all":{"en":null}}}').settings.writing.all, { zh: '改看天边' });
+    assert.deepEqual(admin(s, 'check', '{"writing":null}').settings.writing, {});
+    assert.equal((await tool(client, 'my_stats')).receipt?.next_action, 'resume');
+    const again = await tool(client, 'claim_job');
+    assert.equal(jobIdOf(again.text), id);
+    assert.equal(again.receipt?.version, 2);
+    assert.equal(again.receipt?.writing_version, 1);
+    assert.match(again.text, /观察屋檐/);
+    assert.doesNotMatch(again.text, /改看天边/);
+    const retry = await tool(client, 'submit_job', { job_id: id, output: {} });
+    assert.equal(retry.receipt?.next_action, 'retry');
+    const done = await tool(client, 'submit_job', { job_id: id, output: mockOutput(s.app.engine.payloadFor(id)) });
+    assert.equal(done.receipt?.status, 'accepted');
+    assert.equal(done.receipt?.next_action, 'stop');
+    assert.equal(done.receipt?.stop_reason, 'maintenance');
+    assert.equal((await tool(client, 'claim_job')).receipt?.status, 'maintenance');
+
+    admin(s, 'set', '{"maintenance":false}');
+    assert.equal((await tool(client, 'claim_job')).receipt?.status, 'rate_limited');
+    admin(s, 'set', '{"hourly_limit":null}');
+    const next = await tool(client, 'claim_job');
+    assert.equal(next.receipt?.hourly_limit, 7);
+    assert.equal(next.receipt?.writing_version, 4);
+    assert.match(next.text, /改看天边/);
+    assert.doesNotMatch(next.text, /观察屋檐/);
+    await tool(client, 'release_job', { job_id: jobIdOf(next.text) });
+    admin(s, 'rollback', '0');
+    const restored = await tool(client, 'my_stats');
+    assert.equal(restored.receipt?.version, 5);
+    assert.equal(restored.receipt?.mode, 'isolated');
+    await client.close();
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP 已经在等单的请求也能收到维护通知', async () => {
+  const s = await start();
+  try {
+    const w = await workerToken(s, '等稿写手', 'mcp');
+    const client = await connect(s.base + '/mcp/' + w.workerToken);
+    const pending = tool(client, 'claim_job');
+    await until(async () => !!s.app.db.get("SELECT 1 FROM workers WHERE kind='mcp' AND last_seen_at IS NOT NULL"));
+    admin(s, 'set', '{"maintenance":true}');
+    const paused = await pending;
+    assert.equal(paused.receipt?.stop_reason, 'maintenance');
+    assert.equal(paused.receipt?.version, 1);
+    admin(s, 'set', '{"maintenance":false,"claim_wait_sec":0}');
+    assert.equal((await tool(client, 'claim_job')).receipt?.status, 'empty');
+    await client.close();
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP 等单时客户端断连，后续来单不会被幽灵锁死', async () => {
+  const s = await start({ workerIndependence: 'off', outlineCandidates: 1 });
+  try {
+    const w = await workerToken(s, '断连写手', 'mcp');
+    const ac = new AbortController();
+    const abortedReq = fetch(`${s.base}/mcp/${w.workerToken}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'claim_job', arguments: {} } }),
+      signal: ac.signal,
+    }).catch(() => null);
+    await until(async () => !!s.app.db.get("SELECT 1 FROM workers WHERE kind='mcp' AND last_seen_at IS NOT NULL"));
+
+    // 中途断开连接
+    ac.abort();
+    await abortedReq;
+    await new Promise((r) => setTimeout(r, 80));
+
+    // 新任务进入并唤醒等待队列：断连的旧请求不得锁走任务
+    await soloOuting(s);
+    await new Promise((r) => setTimeout(r, 120));
+    const locked = s.app.db.get(`SELECT job_id FROM jobs WHERE status = 'locked'`);
+    assert.equal(locked, undefined, '客户端已断开，不应锁走后续到来的任务');
+
+    // 另一位在线写手应能立即领走该单
+    const w2 = await workerToken(s, '在线写手', 'mcp');
+    const live = await connect(`${s.base}/mcp/${w2.workerToken}`);
+    const claimed = await tool(live, 'claim_job');
+    assert.equal(claimed.receipt?.status, 'claimed');
+    await live.close();
   } finally {
     await s.close();
   }
