@@ -2700,6 +2700,7 @@ code.block.dim {
   margin: 0 auto;
   padding: 4.5vh 20px 44px;
 }
+.welcome code.block { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .welcome.compact .welcome-header { margin-bottom: 16px; }
 .welcome.compact .story-card { padding: 20px 24px 18px; }
 .welcome.compact .field { margin-bottom: 12px; }
@@ -2840,7 +2841,7 @@ code.block.dim {
     bottom: max(14px, env(safe-area-inset-bottom));
     left: max(10px, env(safe-area-inset-left));
   }
-  .sky-btn span { display: none; }
+  .sky-btn svg + span { display: none; }
   .sky-btn { padding: 0 8px; }
 
   .hud-br {

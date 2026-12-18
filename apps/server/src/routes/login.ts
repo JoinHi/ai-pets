@@ -40,7 +40,7 @@ export function loginRoutes(app: FastifyInstance, db: Db, config: Config, checkN
     const { mode, reason } = admissions(db, config);
     const waiting = identity && db.get('SELECT 1 FROM waitlist WHERE provider=? AND subject=?', identity.provider, identity.subject);
     return {
-      signedIn: !!uid, linuxdo: !!config.linuxDo, development: config.devSignup,
+      signedIn: !!uid, linuxdo: !!config.linuxDo, development: config.devSignup, keySignup: !config.linuxDo,
       linked: !!uid && !!db.get("SELECT 1 FROM auth_identities WHERE provider='linuxdo' AND uid=?", uid),
       pending: !!identity, mode, reason, waiting: !!waiting,
       inviteRequired: needsInvite(mode, identity, config.minTrust),
@@ -110,11 +110,11 @@ export function loginRoutes(app: FastifyInstance, db: Db, config: Config, checkN
   app.post('/api/auth/register', async (req, reply) => {
     const lang = reqLang(req);
     const identity = pending(req);
-    if (!config.devSignup && !identity) throw new HttpError(401, pickText(lang, '请重新用 LINUX DO 登录', 'Sign in with LINUX DO again'));
+    if (config.linuxDo && !identity) throw new HttpError(401, pickText(lang, '请重新用 LINUX DO 登录', 'Sign in with LINUX DO again'));
     if (sessionUid(db, req)) throw new HttpError(409, pickText(lang, '已经登录，请刷新', 'Already signed in. Reload the page.'));
     if (!config.devSignup) {
       app.limit(req, 'register:' + req.ip, 15, 600_000);
-      app.limit(req, 'signup:' + identity!.subject, 5, 600_000);
+      if (identity) app.limit(req, 'signup:' + identity.subject, 5, 600_000);
     }
     const body = z.object({
       nickname: z.string().trim().min(1).max(LIMITS.nickname),
@@ -127,6 +127,8 @@ export function loginRoutes(app: FastifyInstance, db: Db, config: Config, checkN
     if (identity && pending(req) !== identity) throw new HttpError(401, 'Authorization expired');
     const result = db.tx(() => {
       const account = enroll(db, config, lang, body.nickname, body.invite_code, identity);
+      // 在事务内限制成功注册数，超限时连同邀请码和干粮一起回滚。
+      if (!identity && !config.devSignup) app.limit(req, 'key-signup:' + req.ip, 3, 3_600_000);
       signIn(db, req, reply, account.uid);
       return account;
     });
@@ -147,7 +149,7 @@ export function loginRoutes(app: FastifyInstance, db: Db, config: Config, checkN
     app.limit(req, 'legacy:' + req.ip, 10, 600_000);
     const { token } = z.object({ token: z.string().min(1).max(128) }).parse(req.body);
     const user = db.get<{ uid: string }>('SELECT uid FROM users WHERE token_hash=? AND is_system=0', hashToken(token));
-    if (!user) throw new HttpError(401, pickText(reqLang(req), '旧钥匙无效，已绑定的用户请用 LINUX DO 登录', 'Invalid key. Linked accounts should use LINUX DO.'));
+    if (!user) throw new HttpError(401, pickText(reqLang(req), '登录钥匙无效，请检查是否复制完整。', 'Invalid key. Check that you copied the entire key.'));
     if (sessionUid(db, req)) throw new HttpError(409, 'Already signed in');
     clearGrant(req, reply);
     signIn(db, req, reply, user.uid);

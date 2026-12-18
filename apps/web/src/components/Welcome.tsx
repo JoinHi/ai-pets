@@ -19,9 +19,12 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
   const [returning, setReturning] = useState(!!auth.oldKey && !status.pending);
   const [waiting, setWaiting] = useState(status.waiting);
   const [expired, setExpired] = useState(false);
-  const canRegister = !status.reason && (status.pending || status.development) && !expired;
+  const [newKey, setNewKey] = useState('');
+  const [copied, setCopied] = useState(false);
+  const canRegister = !status.reason && (status.pending || status.keySignup) && !expired;
   const availability = status.reason === 'daily' ? p('今天的名额已用完，北京时间零点更新。', 'Daily limit reached. Check back at midnight Beijing time.')
     : status.reason === 'closed' ? p('暂时停止新玩家入住。', 'Registration is paused.')
+    : status.reason && !status.linuxdo ? p('暂时没有新名额，请稍后再来。', 'No places available right now. Please check back later.')
     : status.reason ? p('这批小木屋已住满，可以先预约。', 'All cottages are taken. Join the waitlist.')
     : status.mode === 'invite' ? p('内测期间，新玩家需要一张邀请券。', 'New players need an invitation during the beta.')
     : p('首次入住请先授权，再选择游戏昵称。', 'Sign in first, then choose a nickname.');
@@ -43,7 +46,11 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
       await api.post('/api/auth/legacy', { token: token.trim() });
       auth.clearOldKey();
     } else {
-      await api.post('/api/auth/register', { nickname, invite_code: invite.trim() || undefined, challenge: challenge || undefined });
+      const result = await api.post<{ token?: string }>('/api/auth/register', { nickname, invite_code: invite.trim() || undefined, challenge: challenge || undefined });
+      if (result.token) {
+        setNewKey(result.token);
+        return;
+      }
     }
     location.replace('/');
   }
@@ -81,20 +88,36 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
           </p>
         </div>
 
+        {newKey ? <section className="story-card">
+          <h2>{p('请保存你的小屋钥匙', 'Save your login key')}</h2>
+          <p className="hint">{p('钥匙只显示一次。换设备或退出后，凭它回家。请保存到安全的地方，不要发给别人。', 'Shown only once. Keep it private and safe to sign in on another device or after signing out.')}</p>
+          <code className="block" dir="ltr">{newKey}</code>
+          <button type="button" className="btn ghost block" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(newKey);
+              setCopied(true);
+              setError(null);
+            } catch { setError(p('请长按或选中钥匙手动复制。', 'Select the key and copy it manually.')); }
+          }}>{copied ? p('已复制', 'Copied') : p('复制登录钥匙', 'Copy login key')}</button>
+          {error && <p role="alert" className="err">{error}</p>}
+          <button type="button" className="btn big block" onClick={() => location.replace('/')}>
+            {p('我已保存，进入小屋', 'I saved it, enter cottage')}
+          </button>
+        </section> : <>
         <form className="story-card" onSubmit={e => { e.preventDefault(); if (returning || canRegister) void run(submit); }}>
-          <h2><Icon name="door" size={20} /> {returning ? p('用旧钥匙回家', 'Return with a key') :
+          <h2><Icon name="door" size={20} /> {returning ? p('用钥匙回家', 'Return with a key') :
             canRegister ? p('搬进你的小木屋', 'Move Into Your Cottage') : p('欢迎来到小木屋', 'Welcome to the Cottage')}</h2>
           {error && <p className="err" role="alert">{error}</p>}
           {returning ? <>
             <label className="field">
-              <span className="label">{p('旧登录钥匙', 'Legacy login key')}</span>
+              <span className="label">{p('登录钥匙', 'Login key')}</span>
               <input type="password" value={token} onChange={e => setToken(e.target.value)} required autoComplete="off" />
-              <span className="help">{p('请先保存旧钥匙。登录后浏览器会清除旧版存储，可在「小屋钥匙卡」绑定 LINUX DO，保留全部进度。', 'Save this key first. Browser storage will be cleared. Link LINUX DO from your Keycard to keep your progress.')}</span>
+              <span className="help">{p('请输入并妥善保存你的登录钥匙。', 'Enter your login key and keep a safe copy.')}</span>
             </label>
             {auth.oldKey && <button className="btn ghost small" type="button" onClick={() => void run(async () => {
               await navigator.clipboard.writeText(token);
               setError(p('已复制，请妥善保存。', 'Copied. Keep this key private.'));
-            })}>{p('复制旧钥匙', 'Copy old key')}</button>}
+            })}>{p('复制登录钥匙', 'Copy login key')}</button>}
             <button className="btn big block" disabled={busy || !token.trim()}>{p('回到小家', 'Sign in')}</button>
           </> : canRegister ? <>
             <label className="field">
@@ -110,7 +133,7 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
             <button className="btn big block" disabled={busy || !nickname.trim() || (status.inviteRequired && !invite.trim()) || (!!status.siteKey && !challenge)}>
               <Icon name="sparkle" size={18} /> {busy ? p('正在擦亮门牌……', 'Warming up...') : p('拎包入住', 'Move In')}
             </button>
-            <p className="hint">{p('入住送 3 份干粮，之后每天来都有口粮。已有宠物？请先用旧钥匙回家，再绑定账号。', 'Includes 3 Treats, plus a ration on the days you visit. Already have a pet? Use your old key first, then link your account.')}</p>
+            <p className="hint">{p('入住送 3 份干粮，之后每天来都有口粮。已有宠物？请用钥匙回家。', 'Includes 3 Treats, plus a ration on the days you visit. Already have a pet? Return with your login key.')}</p>
           </> : <>
             <p className="hint">{availability}</p>
             {status.pending && status.reason && status.reason !== 'closed' && !expired ?
@@ -119,16 +142,17 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
               })}>{waiting ? p('已预约，请关注下次放号', 'On the waitlist') : p('预约小木屋', 'Join the waitlist')}</button>
               : status.linuxdo ? <button type="button" className="btn big block" disabled={busy} onClick={() => void run(() => auth.start(false))}>
                 <Icon name="user" size={18} /> {p('使用 LINUX DO 登录', 'Continue with LINUX DO')}
-              </button> : <p className="hint">{p('LINUX DO 登录尚未启用。', 'LINUX DO sign-in is not configured yet.')}</p>}
+              </button> : null}
             <p className="hint">{p('老玩家登录不占新名额。', 'Existing players can always sign in.')}</p>
           </>}
         </form>
         <div className="alt">
           <button type="button" className="btn ghost small" disabled={busy} onClick={() => { setReturning(!returning); setError(null); setChallenge(''); }}>
-            {returning ? p('返回登录页', 'Back') : p('已有小屋？用旧钥匙回家', 'Return with a legacy key')}
+            {returning ? p('返回登录页', 'Back') : p('已有小屋？用钥匙回家', 'Return with a key')}
           </button>
           {status.pending && <button type="button" className="link-btn" onClick={() => void run(auth.logout)}>{p('切换账号', 'Switch account')}</button>}
         </div>
+        </>}
       </div>
     </div>
   );

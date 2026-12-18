@@ -6,7 +6,7 @@
 2. 在生产机受限的环境文件中填写 `PUBLIC_ORIGIN=https://game.luminthra.com`、`LINUXDO_CLIENT_ID` 和 `LINUXDO_CLIENT_SECRET`。自行部署务必显式设置站点来源。应用密钥只放服务端。移除旧的 `INVITE_CODE`，共享码不再接受。
 3. 可选启用 [Turnstile](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)。为游戏域名创建 Managed 组件，同时配置 `TURNSTILE_SITE_KEY` 和 `TURNSTILE_SECRET`。服务端要求 Siteverify 成功、域名匹配且 action 为 register。仅首次创建玩家需要验证。任意一对凭据只设置一项时服务会拒绝启动。
 4. 配置改变后重启游戏。检查 `GET /api/auth/status` 的 `linuxdo`、`mode`、`reason` 和 `development`，生产必须为 `development=false`。默认开放注册，先用测试身份走通授权、免码注册、退出和再次登录。不要将测试库或真实凭据放入发布包。
-5. 未配置凭据时，生产只允许已有会话和旧钥匙。仅本机 `npm run dev` 且未配置 LINUX DO 时可用昵称注册，在浏览器访问 `http://localhost:5173`。切勿把开发服务反代到公网。
+5. 未配置 LINUX DO 时，生产使用昵称注册，登录钥匙只展示一次。每 IP 10 分钟最多尝试 15 次，每小时最多成功注册 3 人。配置 LINUX DO 后新玩家须先授权，已有钥匙仍可登录。开发环境使用 `npm run dev`，在浏览器访问 `http://localhost:5173`。切勿把开发服务反代到公网。
 
 ## 如何放号
 
@@ -39,7 +39,7 @@ node apps/server/src/admissions.ts revoke inv_替换成管理ID
 | waitlist | 只接受已授权身份预约，不创建游戏账号 |
 | invite | 每个账号都需要有效邀请码 |
 | limited | LINUX DO 默认 LV1 起可直接注册，低等级须有邀请码 |
-| open | 已通过身份校验的用户可注册 |
+| open | 昵称注册或已授权用户注册，取决于是否配置 LINUX DO |
 
 - `set 模式 总上限 每日上限` 立即写入数据库，优先于环境变量。生产初始值为 open / 1000 / 0，0 表示对应上限无限制。每日按北京时间零点重置。查看状态时如果从未执行过 set，请确保命令行与游戏读取相同的环境变量。
 - 全服上限包含旧用户，排除系统账号。发码不会预留名额。满额后只能预约，管理员扩大限额并切回可注册模式后再登录。预约不发送通知。旧玩家登录和绑定均不占新增名额。

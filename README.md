@@ -136,7 +136,7 @@ npm start
 | `DEDUPE_THRESHOLD` | 0.6 | 日记与历史日记相似度上限 |
 | `WILD_ITEMS_PER_DAY` | 20 | 每天全服最多投放的野生物品 |
 | `PUBLIC_ORIGIN` | 生产站点 HTTPS 源 | 必须与浏览器来源及 OAuth 回调匹配，末尾不加斜线 |
-| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | 无 | 配置后启用 LINUX DO，未配置时生产环境仅允许旧账号登录 |
+| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | 无 | 配置后启用 LINUX DO，未配置时使用昵称注册和钥匙登录 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | 无 | 配套启用新账号注册人机验证 |
 | `REGISTRATION_MODE` | open | closed、invite、limited、waitlist、open |
 | `REGISTRATION_CAP` / `REGISTRATION_DAILY_CAP` | 1000 / 0 | 包含旧玩家，不含系统账号。0 表示该项不限 |

@@ -226,11 +226,11 @@ test('运营命令、备份轮换及恢复，旧库查询索引与上传配额',
   } finally { restored.close(); }
 });
 
-test('代理地址不可由外部请求随意覆盖，限流和认证未配置时不开放注册', async t => {
+test('代理地址不可由外部请求随意覆盖，钥匙登录限流', async t => {
   const game = await fixture(t, { linuxDo: null, trustLocalProxy: true, registrationMode: 'open' });
   const b = browser(game);
   assert.equal((await b.send('/api/auth/status')).json().linuxdo, false);
-  assert.equal((await b.register()).statusCode, 401);
+  assert.equal((await b.send('/api/auth/status')).json().keySignup, true);
   for (let i=0; i<11; i++) {
     const response = await game.app.inject({
       method: 'POST', url: '/api/auth/legacy', remoteAddress: '192.0.2.1',
@@ -283,4 +283,32 @@ test('默认开放注册：LV0 无需邀请，同一出口可注册多名玩家�
   const returning = browser(game);
   await returning.login();
   assert.equal((await returning.send('/api/me')).statusCode, 200);
+});
+
+test('未启用 OAuth 时昵称注册、钥匙回家和每日限额', async t => {
+  const game = await fixture(t, { linuxDo: null, registrationMode: 'open', dailyCap: 1 });
+  const a = browser(game);
+  const res = await a.register();
+  assert.equal(res.statusCode, 200);
+  const { token, uid } = res.json();
+  assert.ok(token);
+  assert.equal(game.db.get('SELECT token_hash FROM users WHERE uid=?', uid)?.token_hash, hashToken(token));
+  assert.equal((await a.send('/api/me')).json().uid, uid);
+  await a.send('/api/auth/logout', {});
+  const b = browser(game);
+  assert.equal((await b.send('/api/auth/status')).json().reason, 'daily');
+  assert.equal((await b.register()).statusCode, 403);
+  assert.equal((await b.send('/api/auth/legacy', { token })).statusCode, 200);
+  assert.equal((await b.send('/api/me')).json().uid, uid);
+});
+
+test('同一 IP 每小时最多注册三个钥匙账号，失败不占名额，超限不消耗邀请码', async t => {
+  const game = await fixture(t, { linuxDo: null });
+  assert.equal((await browser(game).register()).statusCode, 403);
+  for (let i = 0; i < 4; i++) {
+    const invite = issueInvite(game.db, Date.now(), 7, null, 'test');
+    assert.equal((await browser(game).register(invite.code)).statusCode, i < 3 ? 200 : 429);
+  }
+  assert.equal(admissions(game.db, game.config).players, 3);
+  assert.equal(game.db.get('SELECT count(*) n FROM invite_codes WHERE used_at IS NULL')?.n, 1);
 });

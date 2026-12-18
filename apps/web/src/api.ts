@@ -14,6 +14,7 @@ export interface LoginStatus {
   linked: boolean;
   linuxdo: boolean;
   development: boolean;
+  keySignup: boolean;
   pending: boolean;
   inviteRequired: boolean;
   waiting: boolean;

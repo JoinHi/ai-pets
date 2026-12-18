@@ -41,7 +41,7 @@ export function needsInvite(mode: Mode, identity: Identity | undefined, minTrust
 export function enroll(db: Db, config: Config, lang: Lang, nickname: string, code: string | undefined, identity?: Identity) {
   return db.tx(() => {
     const now = Date.now();
-    if (!identity && !config.devSignup) throw new HttpError(401, pickText(lang, '请先用 LINUX DO 登录', 'Please sign in with LINUX DO'));
+    if (!identity && config.linuxDo) throw new HttpError(401, pickText(lang, '请先用 LINUX DO 登录', 'Please sign in with LINUX DO'));
     const { reason, mode } = admissions(db, config, now);
     if (reason) throw new HttpError(403, pickText(lang, '暂时没有注册名额，请稍后再试', 'Registration is currently unavailable'));
     if (identity && db.get('SELECT 1 FROM auth_identities WHERE provider=? AND subject=?', identity.provider, identity.subject)) {
