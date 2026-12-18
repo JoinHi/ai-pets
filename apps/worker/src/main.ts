@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 星际串门八卦社 CLI Worker：把你多余的算力贡献给世界，换干粮和抢先围观权。
+// 铃铛镇串门记 CLI Worker：把你多余的算力贡献给世界，换干粮和抢先围观权。
 //
 // 本地 Ollama：
 //   node apps/worker/src/main.ts --token <worker令牌> --base-url http://localhost:11434/v1 --model qwen2.5:14b

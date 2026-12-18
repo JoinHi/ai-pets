@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LIMITS } from '@pets/shared';
+import { GAME_TITLE, LIMITS } from '@pets/shared';
 import { Challenge } from './Challenge.tsx';
 import { api, auth, ApiError, type LoginStatus } from '../api.ts';
 import { useI18n, type LangMode } from '../i18n.tsx';
@@ -8,7 +8,7 @@ import { Icon } from './Icon.tsx';
 import type { SkyTheme } from './StarMenuModal.tsx';
 
 export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; status: LoginStatus; failed: boolean }) {
-  const { p, mode, setMode } = useI18n();
+  const { p, lang, mode, setMode } = useI18n();
   const [nickname, setNickname] = useState('');
   const [invite, setInvite] = useState('');
   const [token, setToken] = useState(auth.oldKey ?? '');
@@ -76,14 +76,14 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
             </div>
           </div>
 
-          <div className="brand-emblem">
-            <span className="emblem-star"><Icon name="star" size={17} /></span>
-            <span>{p('星际串门八卦社', 'Whiskers & Whispers')}</span>
-          </div>
+          <h1 className="brand-emblem">
+            <span className="emblem-icon"><Icon name="bell" size={17} /></span>
+            <span>{GAME_TITLE[lang]}</span>
+          </h1>
           <p className="lede">
             {p(
-              '在暖融融的小木屋里养一只古灵精怪的小宠物，送它背着小包袱出门串门。它会撞见别家毛孩子和怪街坊、换回奇怪小宝贝、带回越传越离谱的八卦——回家后给你写下一篇边看边笑的真日记。',
-              'Raise a quirky little pet in a cozy wooden cottage and send them wandering with a packed satchel. They will bump into neighbors and eccentric locals, swap bizarre trinkets, garble rumors beyond recognition, and bring home diaries that actually make you laugh.',
+              '铃铛镇的老街上，街头打个喷嚏，街尾就传成了打雷。住进河边的小木屋，送宠物去串门，等它带着八卦和日记回家。',
+              'A sneeze at one end of Bellbrook’s Old Street is thunder by the time it reaches the other. Settle into a riverside cottage and send your pet out to meet the neighbors. They’ll bring home gossip and a diary in their own paw-writing.',
             )}
           </p>
         </div>
@@ -122,16 +122,16 @@ export function Welcome({ sky = 'day', status, failed }: { sky?: SkyTheme; statu
           </> : canRegister ? <>
             <label className="field">
               <span className="label">{p('游戏昵称', 'Your Nickname')}</span>
-              <input value={nickname} onChange={e => setNickname(e.target.value)} maxLength={LIMITS.nickname}
+              <input type="text" value={nickname} onChange={e => setNickname(e.target.value)} maxLength={LIMITS.nickname}
                 required autoFocus placeholder={p('比如：阿橘家的大厨', 'e.g. Cozy Baker')} />
             </label>
             {status.inviteRequired && <label className="field">
               <span className="label">{p('一次性邀请码', 'Single-use invite code')}</span>
-              <input value={invite} onChange={e => setInvite(e.target.value)} maxLength={100} required autoComplete="off" />
+              <input type="text" value={invite} onChange={e => setInvite(e.target.value)} maxLength={100} required autoComplete="off" />
             </label>}
             {status.siteKey && <Challenge key={attempt} siteKey={status.siteKey} onToken={setChallenge} />}
             <button className="btn big block" disabled={busy || !nickname.trim() || (status.inviteRequired && !invite.trim()) || (!!status.siteKey && !challenge)}>
-              <Icon name="sparkle" size={18} /> {busy ? p('正在擦亮门牌……', 'Warming up...') : p('拎包入住', 'Move In')}
+              <Icon name="sparkle" size={18} /> {busy ? p('正在擦亮门牌、挂上小门铃……', 'Polishing your nameplate and doorstep bell...') : p('拎包入住', 'Move In')}
             </button>
             <p className="hint">{p('入住送 3 份干粮，之后每天来都有口粮。已有宠物？请用钥匙回家。', 'Includes 3 Treats, plus a ration on the days you visit. Already have a pet? Return with your login key.')}</p>
           </> : <>

@@ -1,5 +1,6 @@
 // 世界骨架初始化：写入首批 NPC、地点和系统账号（中文默认存库，运行时通过 worldData 按语言切换）。
 
+import { TOWN_NAME } from '@pets/shared';
 import type { Db } from './db.ts';
 import { hashToken } from './db.ts';
 import { SCENE_CARDS_BY_LANG, WORLD_LOCATIONS, WORLD_NPCS } from './worldData.ts';
@@ -13,7 +14,7 @@ export const SCENE_CARDS = SCENE_CARDS_BY_LANG.zh;
 export function seedWorld(db: Db, officialWorkerToken: string | null) {
   const now = Date.now();
   db.tx(() => {
-    for (const [uid, nickname] of [[SYSTEM_UID_WORLD, '小城街角'], [SYSTEM_UID_OFFICIAL, '值班写手']] as const) {
+    for (const [uid, nickname] of [[SYSTEM_UID_WORLD, TOWN_NAME.zh], [SYSTEM_UID_OFFICIAL, '值班写手']] as const) {
       db.run(
         `INSERT INTO users (uid, nickname, is_system, created_at) VALUES (?, ?, 1, ?)
          ON CONFLICT(uid) DO UPDATE SET nickname = excluded.nickname`,

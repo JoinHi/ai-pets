@@ -38,19 +38,19 @@ export function CreatePet({ sky = 'day', onDone }: { sky?: SkyTheme; onDone: () 
       <div className="welcome compact">
         <div className="welcome-header">
           <div className="brand-emblem">
-            <span className="emblem-star"><Icon name="paw" size={17} /></span>
-            <span>{p('迎接你的毛茸茸伙伴', 'Meet Your New Companion')}</span>
+            <span className="emblem-icon"><Icon name="paw" size={17} /></span>
+            <span>{p('铃铛镇的新邻居', 'New to Bellbrook')}</span>
           </div>
           <p className="lede">
             {p(
-              '它的脾气、口癖和秘密小执念，决定了它出门串门时会闹出怎样的乌龙与神转折。写得越鲜活，回家的日记越像它亲爪写的！',
-              'Their personality, catchphrase, and secret quirk shape every absurd twist and cozy mishap out on the block. The more vivid you make them, the livelier their diaries get!',
+              '它的脾气、口癖和秘密小执念，决定了它推开老街哪扇门、在雨棚或桥洞里会闹出怎样的乌龙与神转折。写得越鲜活，回家的日记越像它亲爪写的！',
+              'Their personality, catchphrase, and secret quirk shape which Old Street doorbells they ring and every absurd twist under the awnings and iron bridge. The more vivid you make them, the livelier their diaries get!',
             )}
           </p>
         </div>
 
         <form className="story-card" onSubmit={submit}>
-          <h2><Icon name="sparkle" size={20} /> {p('填写小伙伴档案', 'Pet Passport')}</h2>
+          <h2><Icon name="sparkle" size={20} /> {p('填写小伙伴档案', 'Pet Profile')}</h2>
           <div className="field-row">
             <label className="field">
               <span className="label">{p('名字', 'Name')}</span>

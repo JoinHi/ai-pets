@@ -1,6 +1,6 @@
 /*
- * 星布谷地（Petit Planet）风视觉系统 · 星际串门八卦社
- * 奶油手账材质 + 柔和马卡龙色 + Q弹胶囊按钮 + 全屏小星球居所 HUD + 手持星讯菜单
+ * 铃铛镇串门记 · 小镇视觉系统
+ * 奶油手账材质 + 柔和马卡龙色 + Q弹胶囊按钮 + 全屏河畔居所 HUD + 随身手账
  */
 
 :root {
@@ -54,13 +54,14 @@
   --diary: "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "Noto Serif SC", serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* ─── 天色主题变量（默认：晴昼草地星海） ─── */
+  /* ─── 天色主题变量（默认：晴昼河畔） ─── */
   --world-sky-top: #9cd6f8;
   --world-sky-mid: #cfeefe;
   --world-sky-bot: #fff6dc;
   --world-hill-back: #bfe8be;
   --world-hill-front: #97d59b;
   --world-hill-rim: #dcf5d8;
+  --town-window: #86b0bd;
   --world-star-opacity: 0.28;
   --world-cloud-opacity: 0.92;
   --room-wall-top: #fff6e4;
@@ -83,6 +84,7 @@
   --world-hill-back: #a8b798;
   --world-hill-front: #85a47d;
   --world-hill-rim: #f7dcb9;
+  --town-window: #fff1b5;
   --world-star-opacity: 0.55;
   --world-cloud-opacity: 0.82;
   --room-wall-top: #fdebd6;
@@ -94,7 +96,7 @@
   --room-sunbeam: rgba(255, 206, 145, 0.22);
 }
 
-/* 星夜天色（保留星际治愈感，但不冰冷沉闷） */
+/* 小镇夜色 */
 [data-sky="night"] {
   --world-sky-top: #262e59;
   --world-sky-mid: #404c84;
@@ -102,6 +104,7 @@
   --world-hill-back: #476878;
   --world-hill-front: #3b5a69;
   --world-hill-rim: #7ea3b0;
+  --town-window: #ffdd86;
   --world-star-opacity: 0.95;
   --world-cloud-opacity: 0.26;
   --room-wall-top: #f3e4cd;
@@ -130,7 +133,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .ico { flex: none; display: inline-block; vertical-align: middle; }
 
 /* ═══════════════════════════════════════════════════════
-   1. 全屏星布谷地世界舞台（Game Viewport & Backdrop）
+   1. 全屏小镇远景（Game Viewport & Backdrop）
    ═══════════════════════════════════════════════════════ */
 .game-viewport {
   position: relative;
@@ -142,7 +145,7 @@ h1, h2, h3, h4, p { margin: 0; }
   transition: background 0.6s ease;
 }
 
-/* 飘浮云朵、星尘与弧形小星球地平线 */
+/* 飘浮云朵、星光与河岸街景 */
 .world-backdrop {
   position: absolute;
   inset: 0;
@@ -208,32 +211,49 @@ h1, h2, h3, h4, p { margin: 0; }
 .world-cloud.c3::before { width: 52px; height: 52px; top: -22px; left: 18px; }
 .world-cloud.c3::after { width: 42px; height: 42px; top: -15px; right: 16px; }
 
-/* 标志性的星布谷地弧形小星球草坡 */
-.planet-arc-back {
+/* 河湾两侧的老街和天文台 */
+.town-ridge, .town-meadow, .town-river, .town-bank {
   position: absolute;
-  left: -18%;
-  right: -18%;
-  bottom: -42vh;
-  height: 76vh;
-  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
-  background: var(--world-hill-back);
-  box-shadow: inset 0 6px 0 rgba(255, 255, 255, 0.35);
-  transition: background 0.6s ease;
+  transition: background 0.6s ease, filter 0.6s ease;
 }
-.planet-arc-front {
-  position: absolute;
-  left: -12%;
-  right: -12%;
-  bottom: -48vh;
-  height: 72vh;
-  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
-  background: radial-gradient(ellipse at 50% 0%, var(--world-hill-rim) 0%, var(--world-hill-front) 36%, var(--world-hill-front) 100%);
-  box-shadow: 0 -8px 28px rgba(70, 110, 75, 0.14);
-  transition: background 0.6s ease;
+.town-ridge {
+  inset: 48% 0 0;
+  background:
+    radial-gradient(ellipse 64% 90% at 85% 100%, var(--world-hill-back) 99%, transparent 100%),
+    radial-gradient(ellipse 50% 94% at 8% 100%, var(--world-hill-back) 99%, transparent 100%);
+}
+.town-river {
+  inset: 67% 0 0;
+  background: linear-gradient(172deg, var(--world-sky-mid), var(--world-sky-top));
+  border-top: 3px solid rgb(255 255 255 / 30%);
+}
+.town-bank {
+  bottom: 30%;
+  width: min(42%, 65vh, 720px);
+  opacity: .92;
+}
+.town-bank.west { left: 0; }
+.town-bank.east { right: 0; }
+[data-sky="dusk"] .town-bank { filter: sepia(.17) saturate(1.15) brightness(.96); }
+[data-sky="night"] .town-bank { filter: brightness(.66) saturate(.76) hue-rotate(22deg); }
+.town-meadow {
+  inset: 72% -15% 0;
+  border-radius: 54% 64% 0 0 / 24% 52% 0 0;
+  background: linear-gradient(var(--world-hill-rim), var(--world-hill-front) 22%);
+  box-shadow: 0 -6px 24px rgb(70 110 75 / 12%);
+}
+@media (max-width: 640px) {
+  .town-bank { width: 70%; bottom: 30%; }
+  .town-bank.west { left: -8%; }
+  .town-bank.east { right: -8%; }
+  .onboarding-page .town-bank { bottom: 3%; }
+  .onboarding-page .town-river { top: 94%; }
+  .onboarding-page .town-meadow { top: 97%; }
+  .onboarding-page .welcome { padding-bottom: 112px; }
 }
 
 /* 草坡上的小雏菊/星星点缀 */
-.planet-flowers {
+.town-flowers {
   position: absolute;
   left: 0; right: 0; bottom: 0; height: 28vh;
   background-image:
@@ -299,7 +319,7 @@ h1, h2, h3, h4, p { margin: 0; }
   display: inline-flex;
 }
 
-/* 奶油相框 / 小星球木屋微缩底座 */
+/* 奶油相框 / 河岸木屋微缩底座 */
 .room-frame {
   position: relative;
   padding: 12px;
@@ -427,7 +447,7 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 .room-grid-overlay.visible { opacity: 1; }
 
-/* 摆件与宠物精灵（保持像素锐利 + 星布谷地Q弹交互反馈） */
+/* 摆件与宠物精灵（保持像素锐利 + Q弹交互反馈） */
 .sprite-wrap {
   position: absolute;
   cursor: grab;
@@ -513,7 +533,7 @@ h1, h2, h3, h4, p { margin: 0; }
   50% { transform: translateY(-3px); }
 }
 
-/* 宠物气泡对话（点宠物时弹出，经典星布谷地友邻冒泡） */
+/* 宠物气泡对话（点宠物时弹出，经典友邻冒泡） */
 .pet-bubble {
   position: absolute;
   left: 50%;
@@ -652,7 +672,7 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 
 /* ═══════════════════════════════════════════════════════
-   3. 星布谷地四角游戏 HUD 排布
+   3. 四角游戏 HUD 排布
    ═══════════════════════════════════════════════════════ */
 .hud-tl {
   position: fixed;
@@ -763,7 +783,7 @@ h1, h2, h3, h4, p { margin: 0; }
   max-width: 180px;
 }
 
-/* 左上角悬浮便签追踪条（类似星布谷地任务/备忘录卡片） */
+/* 左上角悬浮便签追踪条（类似任务/备忘录卡片） */
 .quest-ribbon {
   display: inline-flex;
   align-items: center;
@@ -815,7 +835,7 @@ h1, h2, h3, h4, p { margin: 0; }
   text-overflow: ellipsis;
 }
 
-/* ─── 右上角：资源胶囊 + 圆形快捷入口 + 星讯主菜单 ─── */
+/* ─── 右上角：资源胶囊 + 圆形快捷入口 + 手账主菜单 ─── */
 .hud-tr {
   position: fixed;
   top: max(16px, env(safe-area-inset-top));
@@ -883,7 +903,7 @@ h1, h2, h3, h4, p { margin: 0; }
   box-shadow: 0 2px 0 var(--mint-deep);
 }
 
-/* 星布谷地标志性圆形悬浮 HUD 按钮（带底部微型标签胶囊） */
+/* 标志性圆形悬浮 HUD 按钮（带底部微型标签胶囊） */
 .hud-orb {
   position: relative;
   display: inline-flex;
@@ -1021,7 +1041,7 @@ h1, h2, h3, h4, p { margin: 0; }
   box-shadow: inset 0 -2px 0 rgba(221, 155, 30, 0.28);
 }
 
-/* ─── 右下角：星布谷地标志性动作轮盘区（主大圆钮 + 卫星圆钮） ─── */
+/* ─── 右下角：标志性动作轮盘区（主大圆钮 + 卫星圆钮） ─── */
 .hud-br {
   position: fixed;
   bottom: max(20px, env(safe-area-inset-bottom));
@@ -1104,7 +1124,7 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 
 /* ═══════════════════════════════════════════════════════
-   4. 星布谷地手账/弹窗体系（Modals & Sheets）
+   4. 手账/弹窗体系（Modals & Sheets）
    ═══════════════════════════════════════════════════════ */
 .overlay {
   position: fixed;
@@ -1276,7 +1296,7 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 
 /* ═══════════════════════════════════════════════════════
-   5. 手持星讯总菜单（Petit Planet StarPad App Launcher）
+   5. 小镇手账总菜单
    ═══════════════════════════════════════════════════════ */
 .starmenu-grid {
   display: grid;
@@ -1580,7 +1600,7 @@ h1, h2, h3, h4, p { margin: 0; }
   line-height: 1.5;
 }
 
-input[type="text"], textarea, select {
+input[type="text"], .welcome input[type="password"], textarea, select {
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
@@ -1669,7 +1689,7 @@ select::picker-icon { display: none; }
 }
 textarea { display: block; resize: vertical; min-height: 86px; line-height: 1.6; }
 input::placeholder, textarea::placeholder { color: #b9a796; }
-input[type="text"]:focus, textarea:focus, select:focus {
+input[type="text"]:focus, .welcome input[type="password"]:focus, textarea:focus, select:focus {
   border-color: var(--honey);
   box-shadow: 0 0 0 4px rgba(247, 195, 70, 0.22);
   outline: none;
@@ -2393,7 +2413,7 @@ details.other summary {
 }
 
 /* ═══════════════════════════════════════════════════════
-   11. 星际算力站（ContributePanel）
+   11. 故事小铺（ContributePanel）
    ═══════════════════════════════════════════════════════ */
 .assist-board {
   padding: 16px 18px;
@@ -2714,12 +2734,13 @@ code.block.dim {
   background: var(--cream);
   border: 3px solid #fff;
   box-shadow: 0 10px 28px rgba(74, 54, 34, 0.16), 0 4px 0 var(--border);
-  font-size: 22px;
+  font-size: clamp(17px, 5vw, 22px);
   font-weight: 900;
   color: var(--ink);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
 }
-.brand-emblem .emblem-star {
+.brand-emblem .emblem-icon {
+  flex: none;
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -2732,7 +2753,12 @@ code.block.dim {
   text-align: center;
   margin-bottom: 24px;
 }
+.onboarding-page:not([data-sky="day"]) .lede {
+  color: var(--cream);
+  text-shadow: 0 1px 4px #343556;
+}
 .welcome .lede {
+  text-wrap: balance;
   margin: 16px auto 0;
   max-width: 440px;
   color: #53453a;

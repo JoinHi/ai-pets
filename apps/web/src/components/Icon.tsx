@@ -1,4 +1,4 @@
-// 星布谷地风格：柔和圆润、带微立体手绘感的矢量图标库。
+// 铃铛镇图标：柔和圆润、带微立体手绘感的矢量图标库。
 // 使用圆角笔触（strokeLinecap="round" strokeLinejoin="round"）与轻柔双色层次，保持温暖治愈的童话质感。
 
 export type IconName =

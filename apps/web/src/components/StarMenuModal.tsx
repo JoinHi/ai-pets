@@ -133,7 +133,7 @@ export function StarMenuModal({
 
   return (
     <Modal
-      title={p('手账总菜单', 'Pocket Menu')}
+      title={p('铃铛镇手账', 'Bellbrook Notebook')}
       sub={p(
         `${me.nickname} · 口碑 ${me.reputation} · 干粮 ${formatFood(me.food_grains)} 份`,
         `${me.nickname} · Rep ${me.reputation} · ${formatFood(me.food_grains)} Treats`,

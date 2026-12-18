@@ -2,7 +2,7 @@
 // 也支持手动切换中/英覆盖，并同步更新 <html lang>、页面标题和 API 请求头 X-Lang。
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { parseLang, type Lang } from '@pets/shared';
+import { GAME_TITLE, parseLang, type Lang } from '@pets/shared';
 import { setApiLang } from './api.ts';
 
 export type LangMode = 'auto' | Lang;
@@ -84,9 +84,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setApiLang(lang);
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
-    document.title = lang === 'en'
-      ? 'Whiskers & Whispers · Cozy Pet Cottage'
-      : '星际串门八卦社 · 小木屋';
+    document.title = `${GAME_TITLE[lang]} · ${lang === 'en' ? 'Pet Cottage' : '小木屋'}`;
   }, [lang]);
 
   // 首次渲染前同步一次 API 语言，避免首个请求带旧值

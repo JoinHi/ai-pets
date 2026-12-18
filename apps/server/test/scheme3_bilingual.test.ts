@@ -158,6 +158,8 @@ test('反 AI 腔硬校验：中英文典型 AI 书面腔均会被拒收', async 
       const oJob = (await ok(s2, 'POST', '/api/jobs/claim', w2.workerToken, { wait_sec: 0 })).job as JobPayload;
       assert.equal(oJob.context.lang, 'en');
       assert.match(oJob.messages[0]!.content, /ANTI-AI-SLOP BLACKLIST/);
+      assert.match(oJob.messages[0]!.content, /Tails of Bellbrook/);
+      assert.match(oJob.messages[0]!.content, /riverside cottages in Bellbrook/);
       assert.match(oJob.messages[1]!.content, /<<<MATERIAL_START>>>/);
       await ok(s2, 'POST', `/api/jobs/${oJob.job_id}/submit`, w2.workerToken, { output: mockOutput(oJob) });
 

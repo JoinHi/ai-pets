@@ -1,4 +1,4 @@
-// 故事小铺（原“星际算力站”）：柔和去工程化的双语持续助力看板 + MCP 三步引导 + 钥匙管理 + 抢先围观。
+// 故事小铺：柔和去工程化的双语持续助力看板 + MCP 三步引导 + 钥匙管理 + 抢先围观。
 
 import { useEffect, useRef, useState } from 'react';
 import { formatFood, type Lang } from '@pets/shared';

@@ -58,11 +58,14 @@ test('MCP 接单：领单、退回重交、写完一整次奇遇、查收入', a
     assert.match(JSON.stringify(prompt.messages), /持续助力模式/);
     assert.match(client.getInstructions() ?? '', /不允许运行任何命令/);
     assert.match(client.getInstructions() ?? '', /开始助力/);
+    assert.match(client.getInstructions() ?? '', /铃铛镇串门记 \/ Tails of Bellbrook/);
 
     // 第一单：先交两次不合格的稿，再交合格的
     const first = await tool(client, 'claim_job');
     assert.equal(first.isError, false);
     assert.match(first.text, /安全须知/);
+    assert.match(first.text, /铃铛镇串门记 · 故事任务/);
+    assert.match(first.text, /铃铛镇河边的小木屋/);
     assert.match(first.text, /【素材开始】/);
     const jobId = jobIdOf(first.text);
     // 手上有单时再领，拿到的还是这一单

@@ -297,7 +297,7 @@ export function App() {
             type="button"
             className="hud-orb accent-lavender"
             onClick={() => setRoute('menu')}
-            aria-label={p('打开总菜单', 'Open Pocket Menu')}
+            aria-label={p('打开铃铛镇手账菜单', 'Open Bellbrook Notebook Menu')}
           >
             <span className="hud-orb-circle">
               <Icon name="menu" size={21} />

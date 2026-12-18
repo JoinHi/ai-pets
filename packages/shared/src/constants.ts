@@ -1,6 +1,9 @@
 // 全服共享的常量。
 
-export const PROMPT_VERSION = 'p3.0';
+export const PROMPT_VERSION = 'p3.1';
+
+export const GAME_TITLE = { zh: '铃铛镇串门记', en: 'Tails of Bellbrook' } as const;
+export const TOWN_NAME = { zh: '铃铛镇', en: 'Bellbrook' } as const;
 
 export const LANGS = ['zh', 'en'] as const;
 export type Lang = (typeof LANGS)[number];
