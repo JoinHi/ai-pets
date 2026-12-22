@@ -5,6 +5,7 @@
 // - 去 AI 味外科润色（polish#scenes → diary/lore → polish#pet_a/b）
 // - 审稿打回精准反馈注入 + 宠物活人语感演化写入
 
+import { sweepArt } from './artJobs.ts';
 import { EventEmitter } from 'node:events';
 import {
   LIMITS, PAIR_REWARDS, PROMPT_VERSION, RECALL_REFUND_SEC, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SOLO_REWARDS, SPRITE_SIZE, STAGE_DEPS,
@@ -183,8 +184,9 @@ export class Engine {
          SELECT r.job_id FROM workers w JOIN job_results r ON w.worker_id=r.worker_id
          WHERE w.owner_uid=? AND r.created_at>=?
          UNION SELECT j.job_id FROM workers w JOIN jobs j ON w.worker_id=j.locked_by_worker
-         WHERE w.owner_uid=? AND j.status='locked')`,
-      worker.owner_uid, sinceMs, worker.owner_uid,
+         WHERE w.owner_uid=? AND j.status='locked'
+         UNION SELECT job_id FROM art_claims WHERE owner=? AND claimed>=?)`,
+      worker.owner_uid, sinceMs, worker.owner_uid, worker.owner_uid, sinceMs,
     )!.n;
   }
 
@@ -277,6 +279,7 @@ export class Engine {
     this.db.tx(() => {
       this.releaseExpired(now);
       if (this.expireFriendInvites(now)) wake = true;
+      if (sweepArt(this.db, now)) wake = true;
       this.completeReturns(now);
       this.expireStalled(now);
     });

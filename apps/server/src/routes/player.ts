@@ -1,24 +1,26 @@
-// 玩家端接口：账号、宠物、房间、物品、八卦、出门、日记、通知、举报、上传、写手管理。
+// 玩家端接口：账号、宠物、房间、物品、八卦、出门、日记、通知、举报、画室、写手管理。
 // 全接口自动跟随浏览器语言（X-Lang / Accept-Language）返回中英文文案并记录出门语言。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  FRIEND_PAIR_OUTINGS_PER_DAY, GUEST_OUTING_COST_GRAINS, GUEST_OUTINGS_RECEIVED_PER_DAY,
-  LIMITS, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE,
+  ART_COST, ART_SAVES_DAILY, FRIEND_PAIR_OUTINGS_PER_DAY, GUEST_OUTING_COST_GRAINS, GUEST_OUTINGS_RECEIVED_PER_DAY,
+  LIMITS, MAX_ITEM_SIZE, snapRoom, OUTING_COST_GRAINS, ROOM_GRID, ROOM_HEIGHT, ROOM_WIDTH, SPRITE_SIZE,
   type Lang, type OutingRelation, type RoomVisibility, type SoloReason,
 } from '@pets/shared';
 import { requireUser, type UserRow } from '../auth.ts';
 import { hashToken, newId, newToken, utcDay } from '../db.ts';
 import { loginRoutes } from './login.ts';
-import { claimPantry, creditSocial, HttpError, maybeSubsidize, nextDayAt, pantryState, spendGrains } from '../economy.ts';
+import { claimPantry, creditSocial, HttpError, maybeSubsidize, nextDayAt, pantryState, spendGrains, takeWorldQuota } from '../economy.ts';
 import { placeRandomly, type Engine } from '../engine.ts';
 import { relationshipKey, type OutingRow, type SequelHookRow } from '../context.ts';
 import {
   areFriends, canVisitRoom, countGuestOutingsReceivedToday, countPairOutingsToday, friendshipStatus, isBlocked,
 } from '../friends.ts';
 import { findPii, hasInvisible, MATERIAL_MARKERS } from '../safety.ts';
-import { checkUpload, type StorageProvider } from '../storage.ts';
+import { drawing, artPng } from '../art.ts';
+import { cancelArt, orderArt, studioState } from '../artJobs.ts';
+import type { StorageProvider } from '../storage.ts';
 import { SYSTEM_UID_WORLD } from '../seed.ts';
 import { FIELD_LABELS, pickText, reqLang } from '../serverI18n.ts';
 import { storySeedById } from '../storySeeds.ts';
@@ -26,23 +28,23 @@ import { mcpRules } from '../mcpRules.ts';
 import { localizedLocation, localizedNpc } from '../worldData.ts';
 
 const str = (max: number) => z.string().trim().min(1).max(max);
-const url = z.string().max(300).regex(/^\/files\/[a-f0-9]{2}\/[a-f0-9]{64}\.(png|jpg|webp)$/).nullable().optional();
-
 const PetBody = z.object({
   name: str(LIMITS.petName),
   personality: str(LIMITS.personality),
   catchphrase: str(LIMITS.catchphrase),
   hidden_obsession: str(LIMITS.obsession),
-  pixel_icon_url: url,
-  detail_image_url: url,
+  drawing: drawing.optional(),
+  pixel_icon_url: z.never().optional(),
+  detail_image_url: z.never().optional(),
 });
 
 const ItemBody = z.object({
   name: str(LIMITS.itemName),
   description: str(LIMITS.itemDescription),
   wish_text: z.string().trim().max(LIMITS.wish).nullable().optional(),
-  pixel_icon_url: url,
-  detail_image_url: url,
+  drawing: drawing.optional(),
+  pixel_icon_url: z.never().optional(),
+  detail_image_url: z.never().optional(),
 });
 
 const ItemPatch = z.object({
@@ -70,6 +72,7 @@ const Placements = z.object({
   placements: z.array(z.object({
     ref_kind: z.enum(['pet', 'item']),
     ref_id: z.string(),
+    display_size: z.number().int().min(ROOM_GRID).max(MAX_ITEM_SIZE).multipleOf(ROOM_GRID).optional(),
     pos_x: z.number(),
     pos_y: z.number(),
     z_index: z.number().int(),
@@ -86,6 +89,7 @@ interface PetRow {
   voice_notes_json?: string;
   pixel_icon_url: string | null;
   detail_image_url: string | null;
+  art_source?: string | null;
   status: string;
 }
 
@@ -132,12 +136,17 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     }
   }
 
-  function myPet(uid: string): PetRow | undefined {
-    return db.get<PetRow>(`SELECT * FROM pets WHERE owner_uid = ?`, uid);
+  async function saveArt(req: FastifyRequest, uid: string, art: z.infer<typeof drawing> | undefined) {
+    if (!art) return null;
+    app.limit(req, 'sprite:' + uid, 30, 60_000);
+    if (!takeWorldQuota(db, 'sprite:' + uid, ART_SAVES_DAILY, Date.now())) {
+      throw new HttpError(429, pickText(reqLang(req), '今天保存的画太多啦，明天再来吧', 'Daily drawing save limit reached. Come back tomorrow!'));
+    }
+    return storage.put(artPng(art.pixels), 'png');
   }
 
-  function snap(v: number, max: number) {
-    return Math.max(0, Math.min(max - SPRITE_SIZE, Math.round(v / ROOM_GRID) * ROOM_GRID));
+  function myPet(uid: string): PetRow | undefined {
+    return db.get<PetRow>(`SELECT * FROM pets WHERE owner_uid = ?`, uid);
   }
 
   // ───── 账号 ─────
@@ -216,13 +225,17 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     if (myPet(user.uid)) {
       throw new HttpError(409, pickText(lang, '小木屋目前只能住一只宠物哦', 'One pet per cozy cottage for now!'));
     }
+    const icon = await saveArt(req, user.uid, body.drawing);
+    if (myPet(user.uid)) {
+      throw new HttpError(409, pickText(lang, '小木屋目前只能住一只宠物哦', 'One pet per cozy cottage for now!'));
+    }
     const petId = newId('pet');
     db.tx(() => {
       db.run(
-        `INSERT INTO pets (pet_id, owner_uid, name, personality, catchphrase, hidden_obsession, pixel_icon_url, detail_image_url, created_at)
+        `INSERT INTO pets (pet_id, owner_uid, name, personality, catchphrase, hidden_obsession, pixel_icon_url, art_source, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         petId, user.uid, body.name, body.personality, body.catchphrase, body.hidden_obsession,
-        body.pixel_icon_url ?? null, body.detail_image_url ?? null, Date.now(),
+        icon, body.drawing?.source ?? null, Date.now(),
       );
       placeRandomly(db, user.uid, 'pet', petId);
     });
@@ -244,11 +257,16 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       catchphrase: body.catchphrase,
       hidden_obsession: body.hidden_obsession,
     });
-    const merged = { ...pet, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
+    const icon = await saveArt(req, user.uid, body.drawing);
+    const current = myPet(user.uid);
+    if (current?.status !== 'home') {
+      throw new HttpError(409, pickText(lang, '小家伙出门串门了，等它回来再改吧', 'Your pet is out wandering—edit once they get back!'));
+    }
+    const merged = { ...current, ...body };
     db.run(
-      `UPDATE pets SET name = ?, personality = ?, catchphrase = ?, hidden_obsession = ?, pixel_icon_url = ?, detail_image_url = ? WHERE pet_id = ?`,
+      `UPDATE pets SET name = ?, personality = ?, catchphrase = ?, hidden_obsession = ?, pixel_icon_url = ?, art_source=COALESCE(?,art_source) WHERE pet_id = ?`,
       merged.name, merged.personality, merged.catchphrase, merged.hidden_obsession,
-      merged.pixel_icon_url ?? null, merged.detail_image_url ?? null, pet.pet_id,
+      icon ?? current.pixel_icon_url, body.drawing?.source ?? null, pet.pet_id,
     );
     return formatPet(myPet(user.uid));
   });
@@ -257,7 +275,7 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
 
   function roomState(user: UserRow, pet: ReturnType<typeof formatPet> | null, lang: Lang) {
     const items = db.all(
-      `SELECT i.*, p.pos_x, p.pos_y, p.z_index FROM items i
+      `SELECT i.*, p.pos_x, p.pos_y, p.z_index, p.display_size FROM items i
        LEFT JOIN room_placements p ON p.ref_kind = 'item' AND p.ref_id = i.item_id
        WHERE i.owner_uid = ? AND i.status IN ('room', 'backpack') ORDER BY i.created_at`,
       user.uid,
@@ -401,9 +419,11 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
           ? db.get(`SELECT 1 FROM pets WHERE pet_id = ? AND owner_uid = ?`, p.ref_id, user.uid)
           : db.get(`SELECT 1 FROM items WHERE item_id = ? AND owner_uid = ?`, p.ref_id, user.uid);
         if (!owned) throw new HttpError(403, pickText(lang, '只能摆放自己小屋里的东西', 'You can only move your own items'));
+        const size = p.ref_kind === 'pet' ? SPRITE_SIZE : p.display_size ??
+          db.get<{ display_size: number }>("SELECT display_size FROM room_placements WHERE ref_kind='item' AND ref_id=? AND uid=?", p.ref_id, user.uid)?.display_size ?? SPRITE_SIZE;
         db.run(
-          `INSERT OR REPLACE INTO room_placements (ref_kind, ref_id, uid, pos_x, pos_y, z_index) VALUES (?, ?, ?, ?, ?, ?)`,
-          p.ref_kind, p.ref_id, user.uid, snap(p.pos_x, ROOM_WIDTH), snap(p.pos_y, ROOM_HEIGHT), p.z_index,
+          `INSERT OR REPLACE INTO room_placements (ref_kind, ref_id, uid, pos_x, pos_y, z_index, display_size) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          p.ref_kind, p.ref_id, user.uid, snapRoom(p.pos_x, ROOM_WIDTH, size), snapRoom(p.pos_y, ROOM_HEIGHT, size), p.z_index, size,
         );
       }
     });
@@ -417,13 +437,14 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const user = requireUser(db, req);
     const body = ItemBody.parse(req.body);
     checkText(lang, { item_name: body.name, description: body.description, wish: body.wish_text });
+    const icon = await saveArt(req, user.uid, body.drawing);
     const itemId = newId('item');
     db.tx(() => {
       db.run(
-        `INSERT INTO items (item_id, owner_uid, creator_uid, name, description, wish_text, pixel_icon_url, detail_image_url, created_at)
+        `INSERT INTO items (item_id, owner_uid, creator_uid, name, description, wish_text, pixel_icon_url, art_source, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         itemId, user.uid, user.uid, body.name, body.description, body.wish_text || null,
-        body.pixel_icon_url ?? null, body.detail_image_url ?? null, Date.now(),
+        icon, body.drawing?.source ?? null, Date.now(),
       );
       placeRandomly(db, user.uid, 'item', itemId);
     });
@@ -1181,31 +1202,19 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     return { ok: true };
   });
 
-  // ───── 上传 ─────
-
-  app.post<{ Querystring: { kind?: string } }>('/api/uploads', async (req) => {
+  app.get('/api/studio', async req => studioState(db, requireUser(db, req).uid, Date.now()));
+  app.post('/api/studio', async req => {
     const lang = reqLang(req);
     const user = requireUser(db, req);
-    app.limit(req, 'upload:' + user.uid, 30, 60_000);
-    const kind = req.query.kind === 'pixel' ? 'pixel' : 'detail';
-    const buf = req.body;
-    if (!Buffer.isBuffer(buf)) throw new HttpError(400, pickText(lang, '请直接上传图片二进制', 'Please upload raw image binary'));
-    const ext = checkUpload(buf, kind, lang);
-    const day = utcDay(Date.now());
-    db.tx(() => {
-      db.run(`INSERT INTO upload_usage VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET
-        bytes=CASE WHEN day=excluded.day THEN bytes+excluded.bytes ELSE excluded.bytes END, day=excluded.day`,
-        user.uid, day, buf.length);
-      if (db.get('SELECT 1 FROM upload_usage WHERE uid=? AND bytes>?', user.uid, 20 * 1024 * 1024)) {
-        throw new HttpError(429, pickText(lang, '已达每日 20 MB 上传上限', 'Daily upload limit of 20 MB reached'));
-      }
-    });
-    try {
-      return { url: await storage.put(buf, ext) };
-    } catch (err) {
-      db.run('UPDATE upload_usage SET bytes=bytes-? WHERE uid=? AND day=?', buf.length, user.uid, day);
-      throw err;
-    }
+    const body = z.strictObject({ kind: z.enum(['pet', 'item']), prompt: str(200), cost: z.int() }).parse(req.body);
+    checkText(lang, { description: body.prompt });
+    const result = orderArt(db, user.uid, body.kind, body.prompt, body.cost, Date.now(), lang);
+    engine.notifyWork();
+    return result;
+  });
+  app.delete<{ Params: { id: string } }>('/api/studio/:id', async req => {
+    cancelArt(db, requireUser(db, req).uid, req.params.id, Date.now(), reqLang(req));
+    return { ok: true };
   });
 
   // ───── 世界与 Worker ─────
@@ -1250,11 +1259,14 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       active_stage: string | null; active_part: string | null;
     }>(
       `SELECT w.worker_id, w.name, w.kind, substr(w.token_hash, 1, 16) AS key_version, w.model_name, w.jobs_done, w.jobs_rejected, w.abandons, w.last_seen_at, w.created_at,
-              j.stage AS active_stage, j.part AS active_part
+              CASE WHEN a.id IS NOT NULL THEN 'art' ELSE j.stage END AS active_stage,
+              CASE WHEN a.id IS NOT NULL THEN '' ELSE j.part END AS active_part
        FROM workers w
+       LEFT JOIN art_jobs a ON a.worker=w.worker_id AND a.status='locked' AND a.locked_until>=?
        LEFT JOIN jobs j ON j.locked_by_worker = w.worker_id AND j.status = 'locked'
        WHERE w.owner_uid = ? AND w.kind = 'mcp'
        ORDER BY w.created_at`,
+      now,
       user.uid,
     );
     const earned = db.get<{ s: number | null }>(
@@ -1264,7 +1276,9 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
     const totalDone = db.get<{ s: number | null }>(
       `SELECT SUM(jobs_done) AS s FROM workers WHERE owner_uid = ?`, user.uid,
     )?.s ?? 0;
-    const todayDone = db.get<{ n: number }>(
+    const artDone = db.get<{n:number}>(`SELECT count(*) n FROM art_jobs a JOIN workers w ON a.worker=w.worker_id
+      WHERE a.status='done' AND w.owner_uid=? AND a.finished>=?`,user.uid,dayStart)!.n;
+    const todayDone = artDone + db.get<{ n: number }>(
       `SELECT COUNT(*) AS n FROM job_results r JOIN workers w ON w.worker_id = r.worker_id
        WHERE w.owner_uid = ? AND r.accepted = 1 AND r.created_at >= ?`,
       user.uid, dayStart,
@@ -1275,8 +1289,12 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
       `SELECT j.job_id, j.stage, j.part, j.lock_started_at, w.worker_id, w.name AS worker_name
        FROM jobs j JOIN workers w ON w.worker_id = j.locked_by_worker
        WHERE w.owner_uid = ? AND j.status = 'locked'
-       ORDER BY j.lock_started_at DESC LIMIT 1`,
+       UNION ALL SELECT a.id, 'art', '', (SELECT MAX(claimed) FROM art_claims WHERE job_id=a.id), w.worker_id,w.name
+       FROM art_jobs a JOIN workers w ON w.worker_id=a.worker WHERE w.owner_uid=? AND a.status='locked' AND a.locked_until>=?
+       ORDER BY lock_started_at DESC LIMIT 1`,
       user.uid,
+      user.uid,
+      now,
     ) ?? null;
     const recentDone = db.all<{
       job_id: string; stage: string; part: string; reward_grains: number; done_at: number; encounter_status: string;
@@ -1287,12 +1305,15 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
        JOIN jobs j ON j.job_id = r.job_id
        JOIN encounters e ON e.encounter_id = j.encounter_id
        WHERE w.owner_uid = ? AND r.accepted = 1
-       ORDER BY r.created_at DESC, r.result_id DESC LIMIT 8`,
+       UNION ALL SELECT a.id,'art','',?,a.finished,'done'
+       FROM art_jobs a JOIN workers w ON w.worker_id=a.worker WHERE w.owner_uid=? AND a.status='done'
+       ORDER BY done_at DESC LIMIT 8`,
+      user.uid, ART_COST,
       user.uid,
     );
     const queue = db.get<{ waiting: number; pending: number }>(
       `SELECT (SELECT COUNT(*) FROM outings WHERE status = 'waiting' AND (target_mode IS NULL OR target_mode != 'invite_wait')) AS waiting,
-              (SELECT COUNT(*) FROM jobs WHERE status = 'pending') AS pending`,
+              (SELECT COUNT(*) FROM jobs WHERE status = 'pending') + (SELECT COUNT(*) FROM art_jobs WHERE status='pending') AS pending`,
     );
     return {
       workers,
@@ -1316,7 +1337,8 @@ export function playerRoutes(app: FastifyInstance, engine: Engine, storage: Stor
   app.delete<{ Params: { id: string } }>('/api/workers/:id', async (req) => {
     const lang = reqLang(req);
     const user = requireUser(db, req);
-    if (db.get(`SELECT 1 FROM jobs WHERE locked_by_worker = ? AND status = 'locked'`, req.params.id)) {
+    if (db.get(`SELECT 1 FROM jobs WHERE locked_by_worker = ? AND status = 'locked'`, req.params.id)
+      || db.get("SELECT 1 FROM art_jobs WHERE worker=? AND status='locked' AND locked_until>=?", req.params.id, Date.now())) {
       throw new HttpError(409, pickText(lang, '这个帮手手上还有没交的稿子呢', 'This helper still has a story in progress'));
     }
     const r = db.run(

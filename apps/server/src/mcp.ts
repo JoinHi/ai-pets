@@ -9,6 +9,7 @@ import { GAME_TITLE, MCP_HELP_REQUEST, formatFood, parseJsonLoose, type JobPaylo
 import { hashToken, utcDay } from './db.ts';
 import { mcpRules, readRevision, type McpRules } from './mcpRules.ts';
 import { HttpError } from './economy.ts';
+import { artPrompt, claimArt, expireArtLocks, heldArt, resolveArt } from './artJobs.ts';
 import type { Engine, WorkerRow } from './engine.ts';
 
 const STAGE_LABEL: Record<Lang, Record<Stage, string>> = {
@@ -77,7 +78,7 @@ type Counts = { todayDone: number; totalDone: number; used: number };
 
 // 纯文本客户端与能读 structuredContent 的客户端共享同一套停止、重交和进度规则。
 function receipt(rules: McpRules, status: Status, message: string, opts: {
-  counts?: Counts; held?: boolean; stage?: Stage; writingVersion?: number;
+  counts?: Counts; held?: boolean; stage?: Stage | 'art'; writingVersion?: number;
 } = {}) {
   const { counts, held, stage, writingVersion } = opts;
   const capped = rules.hourly_limit > 0 && counts && counts.used >= rules.hourly_limit;
@@ -211,7 +212,9 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
     const totalDone = db.get<{ s: number | null }>(
       `SELECT SUM(jobs_done) AS s FROM workers WHERE owner_uid = ?`, worker.owner_uid,
     )?.s ?? w.jobs_done;
-    const todayDone = db.get<{ n: number }>(
+    const artDone = db.get<{n:number}>(`SELECT count(*) n FROM art_jobs a JOIN workers w ON a.worker=w.worker_id
+      WHERE a.status='done' AND w.owner_uid=? AND a.finished>=?`,worker.owner_uid,dayStart)!.n;
+    const todayDone = artDone + db.get<{ n: number }>(
       `SELECT COUNT(*) AS n FROM job_results r JOIN workers wk ON wk.worker_id = r.worker_id
        WHERE wk.owner_uid = ? AND r.accepted = 1 AND r.created_at >= ?`,
       worker.owner_uid, dayStart,
@@ -221,7 +224,7 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
       `SELECT SUM(delta) AS s FROM food_ledger WHERE uid = ? AND reason = 'job_reward' AND created_at >= ?`,
       worker.owner_uid, dayStart,
     )?.s ?? 0;
-    const pending = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'`)!.n;
+    const pending = db.get<{ n: number }>(`SELECT COUNT(*) + (SELECT COUNT(*) FROM art_jobs WHERE status='pending') AS n FROM jobs WHERE status = 'pending'`)!.n;
     const waiting = db.get<{ n: number }>(
       `SELECT COUNT(*) AS n FROM outings WHERE status = 'waiting' AND (target_mode IS NULL OR target_mode != 'invite_wait')`,
     )!.n;
@@ -230,7 +233,7 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
   };
 
   server.registerTool('claim_job', {
-    title: '领取下一单写作任务 / Claim next story job',
+    title: '领取故事或画室任务 / Claim story or pixel art',
     description: '仅在用户要求助力或收到单次写作委派后领单。独立写手模式由全新子 Agent 自己领取一单，主助手不预领。普通模式逐单处理。已有未交任务时返回原单。Claim one job. Delegated writers must not loop.',
     inputSchema: {},
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -241,6 +244,7 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
     for (;;) {
       if (isAborted()) return fail('连接已断开 / Client disconnected');
       // 每次轮询都重新读配置，判断暂停、额度和加锁共用同一事务。
+      let artWoke = false;
       const result = db.tx(() => {
         if (isAborted()) return fail('连接已断开 / Client disconnected');
         if (!db.get("SELECT 1 FROM workers WHERE worker_id=? AND token_hash=? AND kind='mcp'", worker.worker_id, tokenHash)) {
@@ -248,6 +252,15 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
         }
         const now = Date.now();
         const rules = mcpRules(db, config);
+        if (expireArtLocks(db, now)) artWoke = true;
+        const current = heldArt(db, worker, now);
+        if (current) {
+          db.run(
+            'UPDATE workers SET last_seen_at=? WHERE worker_id=? AND (last_seen_at IS NULL OR last_seen_at<?)',
+            now, worker.worker_id, now - 30_000,
+          );
+          return receipt(rules, 'claimed', artPrompt(current, now), { stage: 'art' });
+        }
         const held = heldJob(now);
         if (!held && rules.maintenance) return receipt(rules, 'maintenance', '暂不领取新任务。');
         if (!held && rules.hourly_limit > 0 && engine.recentClaims(worker, now - 3600_000) >= rules.hourly_limit) {
@@ -265,12 +278,16 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
           const writing = writingVersion === rules.version ? rules.writing : readRevision(db.raw, writingVersion).settings.writing;
           return receipt(rules, 'claimed', renderJob(job, writing), { stage: job.stage, writingVersion });
         }
+        // Give the story pipeline first refusal. Only idle helpers take drawings.
+        const art = claimArt(db, worker, now, rules.lock_sec);
+        if (art) return receipt(rules, 'claimed', artPrompt(art, now), { stage: 'art' });
         const left = started + rules.claim_wait_sec * 1000 - Date.now();
         if (left > 0) return Math.min(2000, left);
         const counts = progressStats(now);
         return receipt(rules, 'empty',
           `暂时没有可接的新任务了。今日已完成 ${counts.todayDone} 个任务，累计完成 ${counts.totalDone} 个任务。`, { counts });
       });
+      if (artWoke) engine.notifyWork();
       if (typeof result !== 'number') return result;
       await engine.waitForWork(result, waitSignal);
     }
@@ -292,10 +309,22 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
       try {
         raw = parseJsonLoose(output);
       } catch {
-        return receipt(rules, 'retry', 'output 不是合法的 JSON 对象，请用同一个 job_id 重交任务要求的 JSON 对象。');
+        if (job_id.startsWith('art_')) raw = null;
+        else return receipt(rules, 'retry', 'output 不是合法的 JSON 对象，请用同一个 job_id 重交任务要求的 JSON 对象。');
       }
     }
     const now = Date.now();
+    if (job_id.startsWith('art_')) {
+      const res = resolveArt(db, worker, job_id, now, raw, model ?? null);
+      if (res.requeued) engine.notifyWork();
+      const details = res.reasons?.length ? `\n原因：\n${res.reasons.map((e) => `- ${e}`).join('\n')}` : '';
+      const message = res.status === 'accepted'
+        ? '画稿通过，奖励已结算。'
+        : res.status === 'retry'
+          ? `请用原 job_id 重交两个不同的合法设计，检查坐标、色号、尺寸和非透明像素数。${details}`
+          : `本单已转出。${details}`;
+      return receipt(rules, res.status, message, { stage: 'art', counts: progressStats(now) });
+    }
     const r = engine.submit(worker, job_id, raw, model ?? null, now);
     if (r.accepted) {
       const job = db.get<{ stage: Stage; part: string; reward_grains: number; encounter_id: string }>(
@@ -339,7 +368,12 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, ({ job_id }) => guard(() => {
     const now = Date.now();
-    engine.abandon(worker, job_id, now);
+    if (job_id.startsWith('art_')) {
+      const res = resolveArt(db, worker, job_id, now);
+      if (res.requeued) engine.notifyWork();
+    } else {
+      engine.abandon(worker, job_id, now);
+    }
     return receipt(mcpRules(db, config), 'released', '本单已归还。', { counts: progressStats(now) });
   }));
 
@@ -351,7 +385,8 @@ function createServer(engine: Engine, worker: WorkerRow, tokenHash: string, sign
   }, () => guard(() => {
     const now = Date.now();
     const s = progressStats(now);
-    const held = heldJob(now);
+    const current = heldArt(db,worker,now);
+    const held = current ? {job_id:current.id} : heldJob(now);
     const rules = mcpRules(db, config);
     const hourly = rules.hourly_limit > 0
       ? `本小时已接 ${s.used} / ${rules.hourly_limit} 单`

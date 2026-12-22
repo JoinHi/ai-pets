@@ -311,6 +311,21 @@ CREATE TABLE IF NOT EXISTS locations (
   lore_json TEXT NOT NULL DEFAULT '[]'
 );
 
+CREATE TABLE IF NOT EXISTS art_jobs (
+  id TEXT PRIMARY KEY, uid TEXT NOT NULL, kind TEXT NOT NULL, prompt TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', cost INTEGER NOT NULL, created INTEGER NOT NULL,
+  worker TEXT, locked_until INTEGER, attempts INTEGER DEFAULT 0, errors INTEGER DEFAULT 0,
+  result TEXT, finished INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS art_active ON art_jobs(uid) WHERE status IN ('pending','locked');
+CREATE INDEX IF NOT EXISTS art_queue ON art_jobs(status,created);
+CREATE INDEX IF NOT EXISTS art_cleanup ON art_jobs(created) WHERE prompt!='';
+CREATE INDEX IF NOT EXISTS art_completed ON art_jobs(worker,finished);
+CREATE INDEX IF NOT EXISTS art_user ON art_jobs(uid,created);
+CREATE TABLE IF NOT EXISTS art_claims (
+  job_id TEXT NOT NULL, worker TEXT NOT NULL, owner TEXT NOT NULL, claimed INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS art_usage ON art_claims(owner,claimed);
 CREATE TABLE IF NOT EXISTS notifications (
   notif_id INTEGER PRIMARY KEY AUTOINCREMENT,
   uid TEXT NOT NULL,
@@ -470,6 +485,9 @@ export class Db {
       ['encounters', 'sequel_hook_id', 'TEXT'],
       ['encounters', 'read_a_at', 'INTEGER'],
       ['encounters', 'read_b_at', 'INTEGER'],
+      ['room_placements', 'display_size', 'INTEGER NOT NULL DEFAULT 32'],
+      ['pets', 'art_source', 'TEXT'],
+      ['items', 'art_source', 'TEXT'],
     ];
     for (const [table, column, type] of add) {
       const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
@@ -500,6 +518,13 @@ export class Db {
         this.run(`UPDATE relationships SET type = ? WHERE pet_low = ? AND pet_high = ?`, norm, r.pet_low, r.pet_high);
       }
     }
+    // 房间从 320 加宽到 480：旧摆放整体右移 80，保持在房间正中。user_version 保证只执行一次。
+    this.tx(() => {
+      const { user_version } = this.get<{ user_version: number }>('PRAGMA user_version')!;
+      if (user_version >= 1) return;
+      this.run('UPDATE room_placements SET pos_x = pos_x + 80');
+      this.raw.exec('PRAGMA user_version = 1');
+    });
   }
 
   run(sql: string, ...params: SQLInputValue[]) {

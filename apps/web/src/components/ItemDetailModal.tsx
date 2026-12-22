@@ -82,8 +82,8 @@ export function ItemDetailModal({ itemId, myUid, onClose, onChanged, notify }: {
     <Modal
       title={item?.name ?? p('正在翻开卡片……', 'Opening keepsake card...')}
       sub={item && p(
-        `${item.creator_nickname} 亲手制作 · 现归 ${item.owner_nickname} 收藏`,
-        `Crafted by ${item.creator_nickname} · Currently with ${item.owner_nickname}`,
+        `${item.creator_nickname} ${item.art_source==='hand'?'亲手绘制':item.art_source==='ai'?'AI 绘制':item.art_source==='mixed'?'与 AI 共绘':'制作'} · 现归 ${item.owner_nickname} 收藏`,
+        `${item.art_source==='hand'?'Drawn':item.art_source==='ai'?'AI generated':item.art_source==='mixed'?'AI co-created':'Crafted'} by ${item.creator_nickname} · Currently with ${item.owner_nickname}`,
       )}
       lead={item && (
         <span className="modal-head-ico mint" style={{ width: 46, height: 46 }}>

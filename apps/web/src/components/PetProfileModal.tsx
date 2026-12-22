@@ -2,20 +2,24 @@
 
 import { useState } from 'react';
 import { LIMITS } from '@pets/shared';
-import { api, type Pet } from '../api.ts';
+import { api, type Room, type Pet } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { spriteUrl } from '../pixel.ts';
 import { Modal } from './Modal.tsx';
 import { Icon } from './Icon.tsx';
-import { ImagePicker, uploadPicked, type PickedImage } from './ImagePicker.tsx';
+import { StudioPicker } from './pixel-studio/Studio.tsx';
+import type { Drawing } from '@pets/shared';
 
 export function PetProfileModal({
+  uid, room,
   pet,
   onClose,
   onChanged,
   onOpenOuting,
   notify,
 }: {
+  uid: string;
+  room: Room;
   pet: Pet;
   onClose: () => void;
   onChanged: () => void;
@@ -30,7 +34,7 @@ export function PetProfileModal({
     catchphrase: pet.catchphrase,
     hidden_obsession: pet.hidden_obsession,
   });
-  const [picked, setPicked] = useState<PickedImage | null>(null);
+  const [picked, setPicked] = useState<Drawing | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,12 +47,8 @@ export function PetProfileModal({
     setBusy(true);
     setError(null);
     try {
-      const payload: Record<string, string | null | undefined> = { ...form };
-      if (picked) {
-        const urls = await uploadPicked(picked, sprite);
-        payload.pixel_icon_url = urls.pixel_icon_url;
-        if (urls.detail_image_url) payload.detail_image_url = urls.detail_image_url;
-      }
+      const payload: Record<string, unknown> = { ...form };
+      if (picked) payload.drawing = picked;
       await api.patch('/api/pets/me', payload);
       notify(p('小伙伴档案已更新！', 'Pet passport updated!'));
       setEditing(false);
@@ -96,6 +96,7 @@ export function PetProfileModal({
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 19, color: 'var(--ink)' }}>{pet.name}</strong>
+                {pet.art_source && pet.art_source !== 'default' && <span className="tag">{pet.art_source==='ai'?p('AI 绘制','AI'):pet.art_source==='mixed'?p('与 AI 共绘','AI co-created'):p('亲手绘制','Hand drawn')}</span>}
                 <span className={isHome ? 'tag mint' : 'tag'}>{isHome ? p('在家', 'Home') : p('串门中', 'Roaming')}</span>
               </div>
               <p className="hint" style={{ marginTop: 4 }}>{lang === 'en' ? `"${pet.catchphrase}"` : `“${pet.catchphrase}”`}</p>
@@ -171,7 +172,7 @@ export function PetProfileModal({
               required
             />
           </label>
-          <ImagePicker onChange={setPicked} fallback={sprite} />
+          <StudioPicker room={room} uid={uid} kind="pet" value={picked} existing onChange={setPicked} fallback={sprite} />
           {error && <p className="err">{error}</p>}
           <div className="actions">
             <button type="button" className="btn ghost" onClick={() => setEditing(false)}>{p('取消', 'Cancel')}</button>

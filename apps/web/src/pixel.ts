@@ -1,124 +1,12 @@
-// 浏览器端“一图两用”素材管线（PRD 3.4），全部在玩家本地用 Canvas 完成，不消耗服务器算力：
-//   1. 32×32 像素摆件：裁剪 → 逐级降采样 → 可选去背景 → 量化到全服固定调色板 → 自动描边 → PNG
-//   2. 详情图：长边 ≤1080px，WebP 压缩到 1MB 以内
-// 另外提供没有图片时的程序化默认形象。
-
-import { OUTLINE_COLOR, PALETTE, PALETTE_RGB, SPRITE_SIZE, hexToRgb, nearestPaletteIndex } from '@pets/shared';
+import { OUTLINE_COLOR, PALETTE, SPRITE_SIZE } from '@pets/shared';
 
 const S = SPRITE_SIZE;
-
-export function loadImage(file: Blob): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('这张图片读不出来')); };
-    img.src = url;
-  });
-}
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   return c;
-}
-
-function toBlob(c: HTMLCanvasElement, type: string, quality?: number): Promise<Blob> {
-  return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('图片编码失败'))), type, quality));
-}
-
-export interface PixelOptions {
-  /** 从四角开始泛洪，把和背景相近的颜色抠成透明。适合纯色背景的照片或手绘。 */
-  removeBackground: boolean;
-  /** 裁剪区域占短边的比例（1 = 整个正方形）。 */
-  zoom: number;
-}
-
-/** 生成 32×32 像素摆件，返回画布（用于预览）。 */
-export function pixelate(img: HTMLImageElement, opts: PixelOptions): HTMLCanvasElement {
-  // 居中裁成正方形
-  const side = Math.min(img.naturalWidth, img.naturalHeight) * Math.min(1, Math.max(0.3, opts.zoom));
-  const sx = (img.naturalWidth - side) / 2;
-  const sy = (img.naturalHeight - side) / 2;
-  // 逐级减半降采样，每一步都做平滑，近似区域平均，比一步缩到 32 干净得多
-  let size = 256;
-  let src = canvas(size, size);
-  let ctx = src.getContext('2d')!;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-  while (size > S) {
-    const next = canvas(size / 2, size / 2);
-    const nctx = next.getContext('2d')!;
-    nctx.imageSmoothingQuality = 'high';
-    nctx.drawImage(src, 0, 0, size / 2, size / 2);
-    src = next;
-    ctx = nctx;
-    size /= 2;
-  }
-  const data = ctx.getImageData(0, 0, S, S);
-  const px = data.data;
-  const alpha = new Uint8Array(S * S).fill(1);
-
-  if (opts.removeBackground) {
-    const corners = [0, S - 1, S * (S - 1), S * S - 1].map((i) => [px[i * 4]!, px[i * 4 + 1]!, px[i * 4 + 2]!]);
-    const bg = corners.reduce((a, c) => [a[0]! + c[0]! / 4, a[1]! + c[1]! / 4, a[2]! + c[2]! / 4], [0, 0, 0]);
-    const near = (i: number) => {
-      const dr = px[i * 4]! - bg[0]!, dg = px[i * 4 + 1]! - bg[1]!, db = px[i * 4 + 2]! - bg[2]!;
-      return dr * dr + dg * dg + db * db < 48 * 48;
-    };
-    const stack = [0, S - 1, S * (S - 1), S * S - 1];
-    while (stack.length) {
-      const i = stack.pop()!;
-      if (!alpha[i] || !near(i)) continue;
-      alpha[i] = 0;
-      const x = i % S, y = Math.floor(i / S);
-      if (x > 0) stack.push(i - 1);
-      if (x < S - 1) stack.push(i + 1);
-      if (y > 0) stack.push(i - S);
-      if (y < S - 1) stack.push(i + S);
-    }
-  }
-
-  // 量化到固定调色板
-  for (let i = 0; i < S * S; i++) {
-    if (!alpha[i] || px[i * 4 + 3]! < 128) { alpha[i] = 0; px[i * 4 + 3] = 0; continue; }
-    const [r, g, b] = PALETTE_RGB[nearestPaletteIndex(px[i * 4]!, px[i * 4 + 1]!, px[i * 4 + 2]!)]!;
-    px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = 255;
-  }
-
-  // 去背景后给外轮廓描一圈深色边
-  if (opts.removeBackground) {
-    const [or, og, ob] = hexToRgb(OUTLINE_COLOR);
-    const edge: number[] = [];
-    for (let i = 0; i < S * S; i++) {
-      if (alpha[i]) continue;
-      const x = i % S, y = Math.floor(i / S);
-      const n = [x > 0 && alpha[i - 1], x < S - 1 && alpha[i + 1], y > 0 && alpha[i - S], y < S - 1 && alpha[i + S]];
-      if (n.some(Boolean)) edge.push(i);
-    }
-    for (const i of edge) { px[i * 4] = or; px[i * 4 + 1] = og; px[i * 4 + 2] = ob; px[i * 4 + 3] = 255; }
-  }
-
-  const out = canvas(S, S);
-  out.getContext('2d')!.putImageData(data, 0, 0);
-  return out;
-}
-
-export const spriteToBlob = (c: HTMLCanvasElement) => toBlob(c, 'image/png');
-
-/** 详情图：长边 ≤1080px，WebP，逐步降低质量直到 ≤1MB。 */
-export async function compressDetail(img: HTMLImageElement): Promise<Blob> {
-  const scale = Math.min(1, 1080 / Math.max(img.naturalWidth, img.naturalHeight));
-  const c = canvas(Math.round(img.naturalWidth * scale), Math.round(img.naturalHeight * scale));
-  const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, c.width, c.height);
-  for (const q of [0.78, 0.65, 0.5, 0.35]) {
-    const blob = await toBlob(c, 'image/webp', q);
-    if (blob.size <= 1024 * 1024) return blob;
-  }
-  throw new Error('图片压缩后还是超过 1MB，换一张小一点的吧');
 }
 
 // ───── 程序化默认形象 ─────

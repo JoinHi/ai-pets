@@ -39,6 +39,7 @@ const I18nContext = createContext<I18nValue | null>(null);
 
 const STAGE_NAMES: Record<Lang, Record<string, string>> = {
   zh: {
+    art: '像素画室',
     outline: '写大纲',
     outline_pick: '选大纲',
     scene: '写分幕',
@@ -50,6 +51,7 @@ const STAGE_NAMES: Record<Lang, Record<string, string>> = {
     memory: '长进记忆',
   },
   en: {
+    art: 'Pixel Studio',
     outline: 'Story Pitch',
     outline_pick: 'Outline Pick',
     scene: 'Scene Script',

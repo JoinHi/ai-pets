@@ -45,11 +45,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, raw?: { data: Blob; type: string }): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'x-lang': currentLang, 'x-pets': '1' };
   let payload: BodyInit | undefined;
-  if (raw) { headers['content-type'] = raw.type; payload = raw.data; }
-  else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
+  if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(path, { method, headers, body: payload });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -65,13 +64,12 @@ export const api = {
   put: <T>(p: string, body?: unknown) => request<T>('PUT', p, body),
   patch: <T>(p: string, body?: unknown) => request<T>('PATCH', p, body),
   del: <T>(p: string) => request<T>('DELETE', p),
-  upload: (blob: Blob, kind: 'pixel' | 'detail') =>
-    request<{ url: string }>('POST', `/api/uploads?kind=${kind}`, undefined, { data: blob, type: blob.type }),
 };
 
 // ───── 接口返回的数据形状 ─────
 
 export interface Pet {
+  art_source?: import('@pets/shared').ArtSource;
   pet_id: string;
   name: string;
   personality: string;
@@ -106,11 +104,13 @@ export interface Item {
   item_id: string;
   owner_uid: string;
   creator_uid: string;
+  art_source?: import('@pets/shared').ArtSource;
   name: string;
   description: string;
   wish_text: string | null;
   pixel_icon_url: string | null;
   detail_image_url: string | null;
+  display_size?: number;
   is_treasured: number;
   trade_count: number;
   status: 'room' | 'backpack' | 'drift_pool';
@@ -203,6 +203,7 @@ export interface Notification {
   notif_id: number;
   kind:
     | 'pet_returned'
+    | 'art'
     | 'item_moved'
     | 'preview_ready'
     | 'draft_paid'

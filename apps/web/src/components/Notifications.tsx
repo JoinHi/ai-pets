@@ -20,6 +20,13 @@ function describe(n: Notification, lang: Lang): { text: string; icon: IconName; 
         icon: 'paw',
         badgeCls: 'journal-entry-badge',
       };
+    case 'art':
+      return {
+        text: pl.status === 'done'
+          ? (en ? 'Your designs are ready! Open AI Studio in ' + (pl.kind==='pet'?'Edit profile.':'Craft a Gift.') : '画稿到啦！去'+(pl.kind==='pet'?'宠物档案的编辑页':'百宝箱的礼物工坊')+'点「AI 帮我画」领取。')
+          : (en ? 'Drawing unavailable. Any charge has been refunded.' : '画师没能完成委托，已退回所扣干粮。'),
+        icon:'sparkle',badgeCls:'journal-entry-badge mint'
+      };
     case 'item_moved':
       return {
         text: en

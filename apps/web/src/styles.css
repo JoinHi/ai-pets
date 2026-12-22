@@ -322,6 +322,7 @@ h1, h2, h3, h4, p { margin: 0; }
 /* 奶油相框 / 河岸木屋微缩底座 */
 .room-frame {
   position: relative;
+  max-width: 100%;
   padding: 12px;
   border-radius: 30px;
   background: linear-gradient(180deg, #fffdf8 0%, #f6ead4 100%);
@@ -341,11 +342,43 @@ h1, h2, h3, h4, p { margin: 0; }
     inset 0 3px 0 rgba(255, 255, 255, 0.92);
 }
 
+/* 取景框：房间比屏幕宽时在这里左右拖动 */
+.room-view {
+  position: relative;
+  max-width: 100%;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  border-radius: 20px;
+  touch-action: pan-x;
+}
+.room-view::-webkit-scrollbar { display: none; }
+.room-view.can-pan { cursor: grab; }
+.room-view.can-pan:active { cursor: grabbing; }
+.compact .room-view { touch-action: pan-x pan-y; }
+.pan-hint {
+  position: absolute;
+  top: 50%;
+  z-index: 24;
+  width: 24px;
+  height: 44px;
+  margin-top: -22px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-pill);
+  background: rgba(255, 251, 242, 0.82);
+  color: var(--ink-soft);
+  font-size: 20px;
+  font-weight: 800;
+  pointer-events: none;
+}
+.pan-hint.left { left: 14px; }
+.pan-hint.right { right: 14px; }
+
 .room {
   position: relative;
   overflow: hidden;
   border-radius: 20px;
-  touch-action: none;
   user-select: none;
   box-shadow: inset 0 0 0 2px rgba(130, 95, 62, 0.16);
   background:
@@ -376,7 +409,7 @@ h1, h2, h3, h4, p { margin: 0; }
   left: 50%;
   bottom: 11%;
   transform: translateX(-50%);
-  width: 54%;
+  width: 40%;
   height: 29%;
   border-radius: 50%;
   background: radial-gradient(ellipse at center, #fff7e8 0%, #fde6c4 58%, #f3c49a 58%, #f3c49a 74%, #d6ebcf 74%, #bfe0b7 100%);
@@ -450,8 +483,9 @@ h1, h2, h3, h4, p { margin: 0; }
 /* 摆件与宠物精灵（保持像素锐利 + Q弹交互反馈） */
 .sprite-wrap {
   position: absolute;
-  cursor: grab;
+  cursor: pointer;
 }
+.decorate-on .sprite-wrap { cursor: grab; touch-action: none; }
 .sprite-wrap:hover .sprite-img {
   transform: translateY(-2px);
 }
@@ -650,25 +684,27 @@ h1, h2, h3, h4, p { margin: 0; }
   margin-top: 4px;
 }
 
-/* 布置模式底部提示条 */
+/* 布置模式提示条：浮在房间下方，不挤动房间 */
 .decorate-pill {
-  margin-top: 12px;
+  position: absolute;
+  top: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  z-index: 30;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
   border-radius: var(--r-pill);
-  background: rgba(255, 251, 242, 0.93);
-  border: 2px solid var(--border);
+  background: var(--mint-soft);
+  border: 2px solid var(--mint);
+  color: var(--mint-deep);
   box-shadow: 0 4px 14px rgba(74, 54, 34, 0.1);
   font-size: 12.5px;
-  color: var(--ink-soft);
   font-weight: 600;
-}
-.decorate-pill.active {
-  background: var(--mint-soft);
-  border-color: var(--mint);
-  color: var(--mint-deep);
+  pointer-events: none;
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -680,8 +716,7 @@ h1, h2, h3, h4, p { margin: 0; }
   left: max(18px, env(safe-area-inset-left));
   z-index: 20;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   max-width: calc(100vw - 260px);
 }
@@ -999,7 +1034,17 @@ h1, h2, h3, h4, p { margin: 0; }
   to { opacity: 1; transform: scale(1); }
 }
 
-/* ─── 左下角：天色切换 & 场景小胶囊 ─── */
+/* 布置时收起所有常驻按钮，只留「完成」 */
+.decorating :is(.hud-tl, .hud-tr, .hud-bl, .hud-br) { display: none; }
+.decor-done {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 20;
+  min-height: 48px;
+}
+
+/* ─── 左下角：布置 + 百宝箱 ─── */
 .hud-bl {
   position: fixed;
   bottom: max(18px, env(safe-area-inset-bottom));
@@ -1007,7 +1052,7 @@ h1, h2, h3, h4, p { margin: 0; }
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 .sky-switcher {
   display: inline-flex;
@@ -1041,31 +1086,17 @@ h1, h2, h3, h4, p { margin: 0; }
   box-shadow: inset 0 -2px 0 rgba(221, 155, 30, 0.28);
 }
 
-/* ─── 右下角：标志性动作轮盘区（主大圆钮 + 卫星圆钮） ─── */
+/* ─── 右下角：出门 ─── */
 .hud-br {
   position: fixed;
   bottom: max(20px, env(safe-area-inset-bottom));
   right: max(20px, env(safe-area-inset-right));
   z-index: 20;
-  width: 176px;
-  height: 176px;
-  pointer-events: none;
 }
-.hud-br > * { pointer-events: auto; }
-
-/* 卫星圆钮按右手拇指弧线排列 */
-.sat-btn {
-  position: absolute;
-}
-.sat-btn.pos-top { right: 16px; top: 4px; }
-.sat-btn.pos-diag { right: 92px; top: 32px; }
-.sat-btn.pos-left { right: 112px; bottom: 16px; }
 
 /* 右下角主大圆钮（出门串门 / 旅途追踪） */
 .primary-action-orb {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
+  position: relative;
   width: 88px;
   height: 88px;
   border-radius: 50%;
@@ -1300,7 +1331,7 @@ h1, h2, h3, h4, p { margin: 0; }
    ═══════════════════════════════════════════════════════ */
 .starmenu-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 14px;
 }
 .starmenu-app {
@@ -2632,7 +2663,7 @@ code.block.dim {
 .online { color: var(--mint-deep); font-weight: 700; }
 
 /* ═══════════════════════════════════════════════════════
-   12. 图片像素化工具（ImagePicker）& 宠物档案
+   12. 像素画室入口& 宠物档案
    ═══════════════════════════════════════════════════════ */
 .picker {
   display: flex;
@@ -2654,8 +2685,6 @@ code.block.dim {
   border: 2px solid var(--border);
 }
 .picker .controls { flex: 1; min-width: 0; display: grid; gap: 10px; align-content: start; justify-items: start; }
-.file-btn { position: relative; overflow: hidden; }
-.file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .slider { display: grid; gap: 3px; width: 100%; font-size: 13px; }
 
@@ -2841,7 +2870,9 @@ code.block.dim {
   .hud-tl {
     top: max(10px, env(safe-area-inset-top));
     left: max(10px, env(safe-area-inset-left));
-    max-width: calc(100vw - 170px);
+    max-width: calc(100vw - 210px);
+    flex-direction: column;
+    align-items: flex-start;
     gap: 8px;
   }
   .pet-badge-pill { padding: 4px 12px 4px 4px; gap: 8px; }
@@ -2858,7 +2889,6 @@ code.block.dim {
     gap: 8px;
   }
   .hud-tr-row { gap: 7px; }
-  .hud-tr-desktop-only { display: none; }
   .food-pill { height: 38px; padding: 0 5px 0 9px; gap: 5px; }
   .food-pill-unit { display: none; }
   .hud-orb-circle { width: 42px; height: 42px; }
@@ -2867,22 +2897,17 @@ code.block.dim {
     bottom: max(14px, env(safe-area-inset-bottom));
     left: max(10px, env(safe-area-inset-left));
   }
-  .sky-btn svg + span { display: none; }
-  .sky-btn { padding: 0 8px; }
 
   .hud-br {
     bottom: max(12px, env(safe-area-inset-bottom));
     right: max(10px, env(safe-area-inset-right));
-    width: 158px;
-    height: 158px;
   }
   .primary-action-orb { width: 78px; height: 78px; }
-  .sat-btn.pos-top { right: 12px; top: 2px; }
-  .sat-btn.pos-diag { right: 82px; top: 26px; }
-  .sat-btn.pos-left { right: 98px; bottom: 12px; }
-
-  .stage-center { padding: 108px 10px 140px; }
-  .room-frame { padding: 8px; border-radius: 24px; }
+  .stage-center { padding: 112px 0 120px; }
+  /* 房间贴满屏幕左右两边 */
+  .stage-center .room-frame { max-width: 100vw; padding: 8px 0; border-width: 3px 0; border-radius: 0; }
+  .stage-center :is(.room-view, .room) { border-radius: 0; }
+  .diorama-wrap.compact .room-frame { padding: 8px; border-radius: 24px; }
 
   .overlay { padding: 0; place-items: end stretch; }
   .modal, .modal.narrow, .modal.wide {
@@ -2895,7 +2920,7 @@ code.block.dim {
   .modal-body { padding: 16px 16px 22px; }
   .modal-foot { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .modal-tabs { padding: 8px 14px; }
-  .starmenu-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .starmenu-grid { grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .mode-grid { grid-template-columns: 1fr; }
   .stat-row { grid-template-columns: 1fr 1fr; }
   .picker { flex-direction: column; align-items: center; }
@@ -2905,6 +2930,53 @@ code.block.dim {
   .earn-tip { flex-direction: column; align-items: stretch; }
   .recall-row { flex-direction: column; align-items: stretch; }
   .recall-actions .btn { flex: 1; }
+}
+
+/* 横放的手机：高度很矮，房间占满整个高度，按钮贴四角。条件与 RoomView 的 LANDSCAPE_PHONE 一致。 */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  .hud-tl { flex-direction: row; align-items: center; max-width: calc(100vw - 250px); }
+  .hud-tl, .hud-tr { top: max(8px, env(safe-area-inset-top)); }
+  .hud-tl, .hud-bl { left: max(10px, env(safe-area-inset-left)); }
+  .hud-tr, .hud-br, .decor-done { right: max(10px, env(safe-area-inset-right)); }
+  .hud-bl, .hud-br, .decor-done { bottom: max(10px, env(safe-area-inset-bottom)); }
+  .pet-badge-pill { padding: 3px 10px 3px 3px; gap: 7px; }
+  .pet-badge-avatar { width: 34px; height: 34px; }
+  .pet-badge-avatar img { width: 26px; height: 26px; }
+  .pet-badge-owner, .quest-ribbon-sub, .food-pill-unit { display: none; }
+  .quest-ribbon { padding: 5px 10px; max-width: 210px; }
+  .hud-tr-row { gap: 7px; }
+  .food-pill { height: 38px; padding: 0 5px 0 9px; gap: 5px; }
+  .hud-orb-circle { width: 42px; height: 42px; }
+  .primary-action-orb { width: 74px; height: 74px; }
+
+  .stage-center { padding: 0; }
+  .stage-center .cottage-roof { display: none; }
+  .stage-center .room-frame { max-width: 100vw; padding: 0; border-width: 0 3px; border-radius: 0; box-shadow: none; }
+  .stage-center :is(.room-view, .room) { border-radius: 0; }
+  .decorate-pill { top: 8px; font-size: 11.5px; padding: 3px 12px; }
+
+  .overlay { padding: 8px; place-items: center; }
+  .modal, .modal.narrow, .modal.wide {
+    max-height: calc(100dvh - 16px);
+    border-radius: 22px;
+    border-bottom: 3px solid #fffdf9;
+  }
+  .modal-head { padding: 8px 12px 7px 16px; }
+  .modal-head-ico { width: 32px; height: 32px; border-radius: 11px; }
+  .modal-head h2 { font-size: 16px; }
+  .modal-head .sub { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .modal-body { padding: 12px 16px 14px; }
+  .modal-tabs { padding: 6px 14px; }
+  .modal-foot { padding: 8px 16px; }
+  .starmenu-grid { grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .starmenu-app { padding: 10px 6px 9px; gap: 5px; border-radius: 18px; }
+  .starmenu-app-ico { width: 42px; height: 42px; border-radius: 14px; }
+  .starmenu-footer { margin-top: 12px; padding: 7px 14px; }
+}
+
+/* iPhone 会在字号小于 16px 的输入框获得焦点时放大整页 */
+@media (pointer: coarse) {
+  :is(input[type="text"], input[type="password"], textarea, select) { font-size: 16px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3194,3 +3266,39 @@ code.block.dim {
   .friend-top-grid { grid-template-columns: 1fr; }
   .sticker-bar { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* 布置时，阴影留在松手后的格子里。 */
+.drop-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1000;
+  border-radius: 5px;
+  background: #a4ffcc66;
+  outline: 2px dashed #20764e;
+  box-shadow: 0 3px 8px #46352642;
+}
+.drop-ghost img { width: 100%; height: 100%; filter: brightness(0); opacity: .34; }
+.decorate-on .sprite-wrap.dragging { z-index: 1002 !important; opacity: .84; transform: translateY(clamp(-42px, -38%, -16px)); }
+.decorate-on .sprite-wrap.resizing { transform: none; opacity: 1; }
+.decorate-on .sprite-wrap:hover .sprite-img { transform: none; }
+.decorate-on .sprite-wrap .sprite-tag { display: none; }
+.sprite-wrap.sizing { outline: 2px solid #257a56; box-shadow: 0 0 0 3px #fff9; z-index: 1001 !important; }
+.sprite-wrap.sizing.dragging:not(.resizing) { outline: none; box-shadow: none; }
+.sprite-wrap.dragging:not(.resizing) .scale-knob { opacity: 0; }
+.size-readout {
+  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  background: #236847; color: white; font: bold 12px/18px var(--mono); padding: 0 6px;
+  border-radius: 7px; pointer-events: none;
+}
+.scale-knob {
+  width: 24px; height: 24px; border: none; padding: 0; position: absolute;
+  background: transparent; display: grid; place-items: center; touch-action: none;
+}
+.scale-knob::before { content: ''; width: 10px; height: 10px; background: white; border: 2px solid #257a56; border-radius: 4px; }
+.scale-knob:is(.nw,.sw) { left: -16px; }
+.scale-knob:is(.ne,.se) { right: -16px; }
+.scale-knob:is(.nw,.ne) { top: -16px; }
+.scale-knob:is(.sw,.se) { bottom: -16px; }
+.scale-knob:is(.nw,.se) { cursor: nwse-resize; }
+.scale-knob:is(.sw,.ne) { cursor: nesw-resize; }
+.scale-knob:hover::before,.scale-knob:active::before { background: var(--honey); }

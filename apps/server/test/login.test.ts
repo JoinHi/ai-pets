@@ -197,7 +197,7 @@ test('限额模式依等级判断，Turnstile 必须验证且绑定域名和用�
   assert.equal((await a.register(undefined, 'ok')).statusCode, 200);
 });
 
-test('运营命令、备份轮换及恢复，旧库查询索引与上传配额', async t => {
+test('运营命令、备份轮换及恢复，旧库查询索引与禁用图片上传', async t => {
   const game = await fixture(t);
   const { config, db } = game;
   const dir = config.dataDir;
@@ -210,9 +210,8 @@ test('运营命令、备份轮换及恢复，旧库查询索引与上传配额',
   await user.login();
   assert.equal((await user.register(code)).statusCode, 200);
   const me = (await user.send('/api/me')).json();
-  db.run('INSERT INTO upload_usage VALUES(?,?,?)', me.uid, new Date().toISOString().slice(0,10), 20*1024*1024);
   const res = await game.app.inject({ url: '/api/uploads', method: 'POST', cookies: user.jar, headers: { 'x-pets': '1', 'content-type': 'image/jpeg' }, payload: Buffer.from([255,216,255,0]) });
-  assert.equal(res.statusCode, 429);
+  assert.equal(res.statusCode, 404);
   fs.writeFileSync(path.join(dir,'uploads','sample'), 'upload');
   for (let i=0;i<3;i++) cmd('backup');
   const files = fs.readdirSync(path.join(dir, 'snapshots')).filter(x => x.endsWith('.db'));

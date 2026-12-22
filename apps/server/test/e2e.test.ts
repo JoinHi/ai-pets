@@ -2,7 +2,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { JobPayload } from '@pets/shared';
+import { Db } from '../src/db.ts';
 import { mockOutput } from '../../worker/src/mock.ts';
 import { call, mockWorker, ok, player, runWorkers, start, until, workerToken } from './helpers.ts';
 
@@ -259,8 +263,43 @@ test('隐私与上传：八卦里的手机号被拦截，伪装成图片的文�
     const fake = await fetch(`${s.base}/api/uploads?kind=detail`, {
       method: 'POST', headers: { authorization: `Bearer ${alice.token}`, 'content-type': 'image/png' }, body: Buffer.from('<?php echo 1; ?>'),
     });
-    assert.equal(fake.status, 415);
+    assert.equal(fake.status, 404);
   } finally {
     await s.close();
+  }
+});
+
+test('摆件等比尺寸持久化、边缘限位、旧客户端兼容与非法尺寸拒绝',async t=>{
+ const s=await start();
+ t.after(()=>s.close());
+ const u=await player(s,'树树');
+ const put=(display_size?:number)=>call(s,'PUT','/api/room/placements',u.token,{placements:[{ref_kind:'item',ref_id:u.items[0],pos_x:470,pos_y:251,z_index:4,display_size}]});
+ for(const n of [0,20,112])assert.equal((await put(n)).status,400);
+ assert.equal((await put(96)).status,200);
+ assert.equal((await put()).status,200);
+ const {items}=await ok(s,'GET','/api/room',u.token);
+ const tree=items.find((it:{item_id:string})=>it.item_id===u.items[0]);
+ assert.deepEqual([tree.display_size,tree.pos_x,tree.pos_y],[96,384,144]);
+});
+
+test('房间加宽：旧摆放整体右移 80 且只执行一次，新库不受影响', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-room-'));
+  const file = path.join(dir, 'pets.db');
+  try {
+    const place = (db: Db, id: string, x: number) =>
+      db.run('INSERT INTO room_placements (ref_kind, ref_id, uid, pos_x, pos_y) VALUES (?, ?, ?, ?, ?)', 'item', id, 'u', x, 96);
+    const xs = (db: Db) => db.all<{ pos_x: number }>('SELECT pos_x FROM room_placements ORDER BY ref_id').map((r) => r.pos_x);
+    let db = new Db(file);
+    place(db, 'a', 0);
+    place(db, 'b', 288);
+    db.raw.exec('PRAGMA user_version = 0'); // 模拟加宽前的旧库
+    db.close();
+    for (let i = 0; i < 2; i++) {
+      db = new Db(file);
+      assert.deepEqual(xs(db), [80, 368]);
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

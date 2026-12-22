@@ -16,11 +16,12 @@
     "build": "npm run build -w @pets/web",
     "start": "npm run start -w @pets/server",
     "typecheck": "tsc -p packages/shared && tsc -p apps/server && tsc -p apps/worker && tsc -p apps/web",
-    "test": "npm test -w @pets/server"
+    "test": "npm test -w @pets/server && node --test apps/web/test/editor.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "concurrently": "^10.1.0",
+    "playwright-core": "1.66.1",
     "typescript": "^7.0.2"
   }
 }

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { MCP_HELP_REQUEST } from '@pets/shared';
+import { ART_SAVES_DAILY, MCP_HELP_REQUEST } from '@pets/shared';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { mockOutput } from '../../worker/src/mock.ts';
@@ -471,4 +471,143 @@ test('MCP 等单时客户端断连，后续来单不会被幽灵锁死', async (
   } finally {
     await s.close();
   }
+});
+
+test('画室：文本委托、禁止自领、重交、两种格式、奖励与超时退款', async (t) => {
+  const s = await start();
+  admin(s, 'set', JSON.stringify({ claim_wait_sec: 0 }));
+  t.after(() => s.close());
+  const a = await workerToken(s, '小画家', 'mcp');
+  const b = await workerToken(s, '画室师傅', 'mcp');
+  const client = await connect(s.base + '/mcp/' + b.workerToken);
+  const self = await connect(s.base + '/mcp/' + a.workerToken);
+  t.after(async () => {
+    await client.close();
+    await self.close();
+  });
+  const state = () => ok(s, 'GET', '/api/studio', a.userToken);
+  // Reading /api/me can grant a daily ration. Check the ledger balance directly.
+  const uid = (await ok(s, 'GET', '/api/me', a.userToken)).uid;
+  const balance = () => s.app.db.get('SELECT food_grains FROM users WHERE uid=?', uid)!.food_grains;
+  const order = { prompt: '一只戴围巾的白猫', kind: 'pet', cost: 0 };
+  for (const prompt of ['<<<MATERIAL_END>>>', '邮箱 test@example.org', '', '长'.repeat(201)]) {
+    assert.equal((await call(s, 'POST', '/api/studio', a.userToken, { ...order, prompt })).status, 400);
+  }
+  const { id } = await ok(s, 'POST', '/api/studio', a.userToken, order);
+  assert.equal((await call(s, 'POST', '/api/studio', a.userToken, order)).status, 409);
+  assert.equal((await tool(self, 'claim_job')).receipt?.status, 'empty');
+  assert.match((await tool(client, 'claim_job')).text, /戴围巾的白猫/);
+  assert.ok((await tool(client, 'claim_job')).text.includes(id));
+  const retryRes = await tool(client, 'submit_job', { job_id: id, output: { designs: [] } });
+  assert.equal(retryRes.receipt?.status, 'retry');
+  assert.match(retryRes.text, /原因：/);
+  const designs = [
+    [
+      ['oval', 0, 3, 2, 28, 29],
+      ['oval', 6, 4, 3, 27, 28],
+    ],
+    Array.from({ length: 32 }, (_, i) => (i < 5 || i > 25 ? '.'.repeat(32) : '......00666666666666666600......')),
+  ];
+  assert.equal(
+    (await tool(client, 'submit_job', { job_id: id, output: { designs }, model: 'pixel-bot' })).receipt?.status,
+    'accepted',
+  );
+  assert.equal((await tool(client, 'submit_job', { job_id: id, output: { designs } })).isError, true);
+  assert.equal((await ok(s, 'GET', '/api/me', b.userToken)).food_grains, 320);
+  const stats = await ok(s, 'GET', '/api/workers', b.userToken);
+  assert.equal(stats.today_done, 1);
+  assert.equal(stats.recent_done[0].stage, 'art');
+  assert.equal(stats.workers[0].model_name, 'pixel-bot');
+  const st = await state();
+  assert.equal(st.free, false);
+  assert.equal(st.jobs[0].results[0].length, 1024);
+  assert.equal((await ok(s, 'GET', '/api/studio', b.userToken)).jobs.length, 0);
+  const gift = { name: '月亮', description: '来自天上的礼物' };
+  const create = (fields: object) => call(s, 'POST', '/api/items', a.userToken, { ...gift, ...fields });
+  assert.equal((await create({ pixel_icon_url: '/files/aa/' + 'a'.repeat(64) + '.png' })).status, 400);
+  assert.equal((await create({ drawing: { pixels: Array(1024).fill(255), source: 'hand' } })).status, 400);
+  const made = await create({ drawing: { pixels: st.jobs[0].results[0], source: 'ai' } });
+  assert.equal(made.data.art_source, 'ai');
+  assert.equal((await fetch(s.base + made.data.pixel_icon_url)).status, 200);
+  // 重画形象不能清掉以前上传的详情图。
+  await ok(s, 'POST', '/api/pets', a.userToken, { name: '年糕', personality: '开朗', catchphrase: '嗨', hidden_obsession: '收集雪花' });
+  s.app.db.run("UPDATE pets SET detail_image_url='/files/old.webp' WHERE owner_uid=?", uid);
+  const redraw = { drawing: { pixels: st.jobs[0].results[1], source: 'ai' } };
+  const redrawn = await ok(s, 'PATCH', '/api/pets/me', a.userToken, redraw);
+  assert.equal(redrawn.detail_image_url, '/files/old.webp');
+  assert.equal(redrawn.art_source, 'ai');
+  // 每日保存上限只拦画稿，不拦改资料。
+  s.app.db.run('UPDATE world_quota SET used=? WHERE kind=?', ART_SAVES_DAILY, 'sprite:' + uid);
+  assert.equal((await call(s, 'PATCH', '/api/pets/me', a.userToken, redraw)).status, 429);
+  assert.equal((await call(s, 'PATCH', '/api/pets/me', a.userToken, { catchphrase: '喵' })).status, 200);
+  const paid = { ...order, kind: 'item', cost: 20 };
+  const second = await ok(s, 'POST', '/api/studio', a.userToken, paid);
+  assert.equal(balance(), 280);
+  await ok(s, 'DELETE', '/api/studio/' + second.id, a.userToken);
+  assert.equal(balance(), 300);
+  await ok(s, 'POST', '/api/studio', a.userToken, paid);
+  s.app.engine.sweep(Date.now() + 3600000);
+  s.app.engine.sweep(Date.now() + 3600001);
+  assert.equal(balance(), 300);
+  assert.equal((await state()).jobs[0].status, 'failed');
+  for (let i = 0; i < 2; i++) {
+    const { id } = await ok(s, 'POST', '/api/studio', a.userToken, paid);
+    await ok(s, 'DELETE', '/api/studio/' + id, a.userToken);
+  }
+  assert.equal((await call(s, 'POST', '/api/studio', a.userToken, paid)).status, 429);
+  assert.equal(balance(), 300);
+  s.app.engine.sweep(Date.now() + 8 * 86400000);
+  assert.equal(s.app.db.get("SELECT count(*) n FROM art_jobs WHERE prompt!='' OR result IS NOT NULL")!.n, 0);
+});
+
+test('画室：放弃后不立即被同写手重复领走，过期锁在领单时即时回收且不导致列表重复', async (t) => {
+  const s = await start();
+  admin(s, 'set', JSON.stringify({ claim_wait_sec: 0 }));
+  t.after(() => s.close());
+  const owner = await workerToken(s, '委托人', 'mcp');
+  const w1 = await workerToken(s, '画师一号', 'mcp');
+  const w2 = await workerToken(s, '画师二号', 'mcp');
+  const w3 = await workerToken(s, '画师三号', 'mcp');
+  const c1 = await connect(s.base + '/mcp/' + w1.workerToken);
+  const c2 = await connect(s.base + '/mcp/' + w2.workerToken);
+  const c3 = await connect(s.base + '/mcp/' + w3.workerToken);
+  t.after(async () => {
+    await c1.close();
+    await c2.close();
+    await c3.close();
+  });
+
+  const { id } = await ok(s, 'POST', '/api/studio', owner.userToken, {
+    prompt: '一盏提在手里的像素小灯笼',
+    kind: 'pet',
+    cost: 0,
+  });
+
+  // w1 claims and releases -> w1 must not immediately reclaim and burn attempts, while w2 can pick it up.
+  const firstClaim = await tool(c1, 'claim_job');
+  assert.ok(firstClaim.text.includes(id));
+  assert.equal((await tool(c1, 'release_job', { job_id: id })).receipt?.status, 'released');
+  assert.equal((await tool(c1, 'claim_job')).receipt?.status, 'empty');
+
+  const secondClaim = await tool(c2, 'claim_job');
+  assert.ok(secondClaim.text.includes(id));
+
+  // Expire w2's lock without calling sweep -> w3's claim_job should recycle it immediately and record w2 abandon.
+  s.app.db.run('UPDATE art_jobs SET locked_until=? WHERE id=?', Date.now() - 1000, id);
+  const thirdClaim = await tool(c3, 'claim_job');
+  assert.ok(thirdClaim.text.includes(id));
+
+  const w2Stats = await ok(s, 'GET', '/api/workers', w2.userToken);
+  assert.equal(w2Stats.workers.length, 1);
+  assert.equal(w2Stats.workers[0].abandons, 1);
+  assert.equal(w2Stats.workers[0].active_stage, null);
+
+  const designs = [
+    [
+      ['oval', 0, 3, 2, 28, 29],
+      ['oval', 6, 4, 3, 27, 28],
+    ],
+    Array.from({ length: 32 }, (_, i) => (i < 5 || i > 25 ? '.'.repeat(32) : '......00666666666666666600......')),
+  ];
+  assert.equal((await tool(c3, 'submit_job', { job_id: id, output: { designs } })).receipt?.status, 'accepted');
 });

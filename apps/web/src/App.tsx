@@ -125,7 +125,7 @@ export function App() {
       </div>
     );
   }
-  if (!me.pet) return <CreatePet sky={sky} onDone={refresh} />;
+  if (!me.pet) return <CreatePet uid={me.uid} sky={sky} onDone={refresh} />;
 
   const pet = me.pet;
   const out = room.outing;
@@ -161,7 +161,8 @@ export function App() {
     setRoute('outing');
   };
 
-  let ribbon: { tone: string; icon: IconName; title: string; sub: string; onClick: () => void };
+  // 只在有事要告诉玩家时出现；宠物在家且没有来信时保持安静。
+  let ribbon: { tone: string; icon: IconName; title: string; sub: string; onClick: () => void } | null = null;
   if (me.pending_invites > 0 && !out) {
     ribbon = {
       tone: 'mint',
@@ -203,20 +204,12 @@ export function App() {
       sub: p('点此看看旅途近况', 'Tap to check trip progress'),
       onClick: () => setRoute('outing'),
     };
-  } else {
-    ribbon = {
-      tone: 'honey',
-      icon: 'sparkle',
-      title: p(`${pet.name}今天精神头十足`, `${pet.name} is itching to wander`),
-      sub: p('空手或带上伴手礼，随缘或约好友一起出门吧', 'Go empty-handed or with gifts—random or with a friend!'),
-      onClick: () => setRoute('outing'),
-    };
   }
 
   const anyModalOpen = Boolean(route || visitUid || openItem || openEncounter);
 
   return (
-    <div className={anyModalOpen ? 'game-viewport modal-open' : 'game-viewport'} data-sky={sky}>
+    <div className={`game-viewport${anyModalOpen ? ' modal-open' : ''}${decorateMode ? ' decorating' : ''}`} data-sky={sky}>
       <WorldBackdrop />
 
       {/* ─── 左上角 HUD：宠物铭牌 + 动态便签 ─── */}
@@ -237,18 +230,20 @@ export function App() {
           </span>
         </button>
 
-        <button type="button" className={`quest-ribbon ${ribbon.tone}`} onClick={ribbon.onClick}>
-          <span className="quest-ribbon-ico">
-            <Icon name={ribbon.icon} size={16} />
-          </span>
-          <span className="quest-ribbon-text">
-            <span className="quest-ribbon-title">{ribbon.title}</span>
-            <span className="quest-ribbon-sub">{ribbon.sub}</span>
-          </span>
-        </button>
+        {ribbon && (
+          <button type="button" className={`quest-ribbon ${ribbon.tone}`} onClick={ribbon.onClick}>
+            <span className="quest-ribbon-ico">
+              <Icon name={ribbon.icon} size={16} />
+            </span>
+            <span className="quest-ribbon-text">
+              <span className="quest-ribbon-title">{ribbon.title}</span>
+              <span className="quest-ribbon-sub">{ribbon.sub}</span>
+            </span>
+          </button>
+        )}
       </aside>
 
-      {/* ─── 右上角 HUD：干粮罐 + 信箱 + 手账 + 菜单 ─── */}
+      {/* ─── 右上角 HUD：干粮罐 + 信箱 + 菜单 ─── */}
       <aside className="hud-tr" aria-label={p('快捷功能与主菜单', 'Quick actions and menu')}>
         <div className="hud-tr-row">
           <button
@@ -278,37 +273,15 @@ export function App() {
 
           <button
             type="button"
-            className="hud-orb"
-            onClick={() => openFriends(me.pending_friends > 0 ? 'inbox' : 'friends')}
-            aria-label={p(`街坊好友，${me.pending_friends} 条待处理`, `Neighbors, ${me.pending_friends} pending`)}
-          >
-            <span className="hud-orb-circle">
-              <Icon name="friends" size={21} />
-              {me.pending_friends > 0 && <span className="hud-badge">{me.pending_friends > 99 ? '99+' : me.pending_friends}</span>}
-            </span>
-            <span className="hud-orb-label">{p('街坊', 'Friends')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="hud-orb hud-tr-desktop-only"
-            onClick={() => setRoute('diary')}
-            aria-label={p('奇遇手账', 'Adventure Journal')}
-          >
-            <span className="hud-orb-circle">
-              <Icon name="book" size={21} />
-            </span>
-            <span className="hud-orb-label">{p('手账', 'Journal')}</span>
-          </button>
-
-          <button
-            type="button"
             className="hud-orb accent-lavender"
             onClick={() => setRoute('menu')}
-            aria-label={p('打开铃铛镇手账菜单', 'Open Bellbrook Notebook Menu')}
+            aria-label={me.pending_friends > 0
+              ? p(`打开铃铛镇手账菜单，街坊有 ${me.pending_friends} 条待处理`, `Open Bellbrook Notebook Menu, ${me.pending_friends} neighbor requests`)
+              : p('打开铃铛镇手账菜单', 'Open Bellbrook Notebook Menu')}
           >
             <span className="hud-orb-circle">
               <Icon name="menu" size={21} />
+              {me.pending_friends > 0 && <span className="hud-badge">{me.pending_friends > 99 ? '99+' : me.pending_friends}</span>}
             </span>
             <span className="hud-orb-label">{p('菜单', 'Menu')}</span>
           </button>
@@ -327,77 +300,35 @@ export function App() {
         />
       </main>
 
-      {/* ─── 左下角 HUD：天色氛围切换 ─── */}
-      <aside className="hud-bl" aria-label={p('天色切换', 'Sky lighting')}>
-        <div className="sky-switcher" role="group" aria-label={p('切换小木屋天色', 'Switch cottage sky')}>
-          <button type="button" className="sky-btn" aria-pressed={sky === 'day'} onClick={() => changeSky('day')} title={p('晴昼', 'Day')}>
-            <Icon name="sun" size={15} /> <span>{p('晴昼', 'Day')}</span>
-          </button>
-          <button type="button" className="sky-btn" aria-pressed={sky === 'dusk'} onClick={() => changeSky('dusk')} title={p('暖暮', 'Dusk')}>
-            <Icon name="sunset" size={15} /> <span>{p('暖暮', 'Dusk')}</span>
-          </button>
-          <button type="button" className="sky-btn" aria-pressed={sky === 'night'} onClick={() => changeSky('night')} title={p('星夜', 'Night')}>
-            <Icon name="moon" size={15} /> <span>{p('星夜', 'Night')}</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* ─── 右下角 HUD：核心互动轮盘 ─── */}
-      <aside className="hud-br" aria-label={p('核心互动按钮', 'Primary actions')}>
+      {/* ─── 左下角 HUD：布置 + 百宝箱 ─── */}
+      <aside className="hud-bl" aria-label={p('小屋与摆件', 'Room and keepsakes')}>
         <button
           type="button"
-          className={`hud-orb sat-btn pos-top${decorateMode ? ' active' : ''}`}
-          onClick={() => {
-            setDecorateMode((v) => {
-              notify(!v
-                ? p('布置模式已开启：拖动摆件就能对齐网格', 'Decorate mode on: drag items to snap to the grid')
-                : p('已退出布置模式', 'Decorate mode off'));
-              return !v;
-            });
-          }}
-          aria-pressed={decorateMode}
+          className="hud-orb"
+          onClick={() => setDecorateMode(true)}
           aria-label={p('布置小家', 'Decorate room')}
         >
           <span className="hud-orb-circle">
-            <Icon name="grid" size={20} />
+            <Icon name="grid" size={21} />
           </span>
-          <span className="hud-orb-label">{decorateMode ? p('布置中', 'Editing') : p('布置', 'Decor')}</span>
+          <span className="hud-orb-label">{p('布置', 'Decor')}</span>
         </button>
 
         <button
           type="button"
-          className="hud-orb sat-btn pos-diag"
+          className="hud-orb"
           onClick={() => setRoute('items')}
           aria-label={p('百宝箱与做礼物', 'Treasure Box')}
         >
           <span className="hud-orb-circle">
-            <Icon name="bag" size={20} />
-            {room.items.length > 0 && (
-              <span className="hud-badge" style={{ background: 'var(--mint)', boxShadow: '0 2px 6px rgba(72,157,104,0.35)' }}>
-                {room.items.length}
-              </span>
-            )}
+            <Icon name="bag" size={21} />
           </span>
           <span className="hud-orb-label">{p('百宝箱', 'Box')}</span>
         </button>
+      </aside>
 
-        <button
-          type="button"
-          className="hud-orb sat-btn pos-left"
-          onClick={() => setRoute('board')}
-          aria-label={p('软木八卦墙', 'Gossip Board')}
-        >
-          <span className="hud-orb-circle">
-            <Icon name="pin" size={20} />
-            {room.secrets.length > 0 && (
-              <span className="hud-badge" style={{ background: 'var(--lavender)', boxShadow: '0 2px 6px rgba(120,102,201,0.35)' }}>
-                {room.secrets.length}
-              </span>
-            )}
-          </span>
-          <span className="hud-orb-label">{p('八卦墙', 'Gossip')}</span>
-        </button>
-
+      {/* ─── 右下角 HUD：出门 ─── */}
+      <aside className="hud-br" aria-label={p('出门串门', 'Go out')}>
         <button
           type="button"
           className={out ? 'primary-action-orb wandering' : 'primary-action-orb'}
@@ -426,6 +357,13 @@ export function App() {
         </button>
       </aside>
 
+      {/* 布置时其余按钮全部收起，只留「完成」 */}
+      {decorateMode && (
+        <button type="button" className="btn mint decor-done" onClick={() => setDecorateMode(false)}>
+          <Icon name="check" size={18} /> {p('完成', 'Done')}
+        </button>
+      )}
+
       {/* ═══════════════════ 手账弹窗 ═══════════════════ */}
 
       {route === 'menu' && (
@@ -434,7 +372,10 @@ export function App() {
           room={room}
           sky={sky}
           onChangeSky={changeSky}
-          onOpen={(next) => setRoute(next)}
+          onOpen={(next) => {
+            if (next === 'friends') openFriends(me.pending_friends > 0 ? 'inbox' : 'friends');
+            else setRoute(next);
+          }}
           onClose={() => setRoute(null)}
         />
       )}
@@ -493,6 +434,7 @@ export function App() {
 
       {route === 'items' && (
         <ItemsPanel
+          uid={me.uid}
           room={room}
           onChanged={refresh}
           onOpenItem={(id) => setOpenItem(id)}
@@ -548,6 +490,8 @@ export function App() {
 
       {route === 'pet' && (
         <PetProfileModal
+          room={room}
+          uid={me.uid}
           pet={pet}
           onClose={() => setRoute(null)}
           onChanged={refresh}

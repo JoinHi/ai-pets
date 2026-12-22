@@ -49,10 +49,6 @@ export async function buildApp(config: Config, opts: { logger?: boolean } = {}):
   const app = Fastify({ logger, trustProxy: config.trustLocalProxy ? 'loopback' : false, bodyLimit: LIMITS.uploadBytes + 64 * 1024, forceCloseConnections: true });
 
   securityHooks(app, config);
-  for (const type of ['image/png', 'image/jpeg', 'image/webp', 'application/octet-stream']) {
-    app.addContentTypeParser(type, { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
-  }
-
   app.setErrorHandler((err, req, reply) => {
     const lang = reqLang(req);
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });

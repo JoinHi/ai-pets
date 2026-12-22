@@ -1,0 +1,229 @@
+.ps-link {
+  border: none;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ps {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: var(--ink);
+  background:
+    radial-gradient(#d6c09e66 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--cream-warm);
+  overscroll-behavior: contain;
+}
+.ps-page {
+  max-width: 560px;
+  margin: auto;
+  padding: max(10px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 14px;
+}
+.ps-row,
+.ps nav,
+.ps-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ps header strong {
+  font-size: 18px;
+}
+.ps button:not(.btn) {
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  background: var(--cream);
+  color: var(--ink);
+  padding: 7px 10px;
+  min-height: 34px;
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 13px;
+  box-shadow: 0 2px var(--border);
+}
+.ps button:not(.btn):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ps button:not(.btn)[aria-pressed='true'] {
+  background: var(--honey-soft);
+  border-color: var(--honey-deep);
+  box-shadow: 0 2px var(--honey-deep);
+}
+.ps nav button,
+.ps-tools button {
+  flex: 1;
+  white-space: nowrap;
+}
+.ps .ps-tools button:not(.btn) {
+  padding: 5px 2px;
+  font-size: clamp(11px, 3vw, 14px);
+}
+.ps-board {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1;
+  width: min(100%, max(265px, calc(100dvh - 422px)));
+  margin: auto;
+  box-shadow:
+    0 0 0 3px var(--border-deep),
+    0 5px 0 3px var(--sand);
+  border-radius: 4px;
+  background: var(--sand);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+.ps-layer {
+  width: 100%;
+  height: 100%;
+  background: conic-gradient(#f0e7d5 25%, #fffdf7 0 50%, #f0e7d5 0 75%, #fffdf7 0) 0 0 / 12.5% 12.5%;
+  pointer-events: none;
+}
+.ps-layer canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.ps-layer.grid-on::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, #684b3726 1px, transparent 1px), linear-gradient(#684b3726 1px, transparent 1px);
+  background-size: 3.125% 3.125%;
+}
+.ps-board .ps-zoom {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+}
+.ps-board .ps-zoom button:not(.btn) {
+  min-height: 30px;
+  min-width: 30px;
+  padding: 3px 8px;
+}
+.ps-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 12px;
+}
+.ps-room .sprite-wrap {
+  pointer-events: none;
+}
+.ps-bottom {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  align-items: center;
+}
+.ps-palette {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+  flex: 1;
+  max-width: 304px;
+}
+.ps .ps-palette button:not(.btn) {
+  aspect-ratio: 1;
+  min-height: 0;
+  padding: 0;
+  border-radius: 25%;
+  border: 1px solid #0001;
+  box-shadow: inset 0 -2px #0001;
+}
+.ps .ps-palette button:not(.btn)[aria-pressed='true'] {
+  outline: 2px solid var(--ink);
+  box-shadow: inset 0 0 0 2px white;
+}
+.ps aside {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.ps aside button:not(.btn) {
+  min-height: 28px;
+  padding: 4px 7px;
+}
+.ps small,
+.ps p {
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.ps-ai,
+.ps-draft,
+.ps-page section {
+  background: var(--cream);
+  border: 2px solid var(--border);
+  border-radius: 20px;
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ps-ai h3,
+.ps-ai p {
+  margin: 0;
+}
+.ps-ai select,
+.ps-ai textarea {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  border: 2px solid var(--border);
+  padding: 10px;
+  background: white;
+  border-radius: 12px;
+  color: inherit;
+}
+.ps-note {
+  background: var(--mint-soft);
+  padding: 12px;
+  border-radius: 12px;
+}
+.ps-options button {
+  flex: 1;
+}
+.ps-options img {
+  width: min(100%, 160px);
+}
+.ps-draft {
+  display: flex;
+  padding: 8px;
+}
+@media (max-width: 390px), (max-height: 740px) {
+  .ps-page {
+    gap: 8px;
+    padding: 8px;
+  }
+  .ps-bottom {
+    gap: 9px;
+  }
+  .ps-palette {
+    gap: 3px;
+    max-width: 225px;
+  }
+  .ps .ps-row button {
+    font-size: 12px;
+  }
+  .ps-tools {
+    gap: 3px;
+  }
+}

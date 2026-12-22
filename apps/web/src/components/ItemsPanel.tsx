@@ -5,17 +5,21 @@ import { LIMITS } from '@pets/shared';
 import { api, type Room } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { defaultSprite, spriteUrl } from '../pixel.ts';
-import { ImagePicker, uploadPicked, type PickedImage } from './ImagePicker.tsx';
+import { StudioPicker } from './pixel-studio/Studio.tsx';
+import { readSprite } from './pixel-studio/editor.ts';
+import type { Drawing } from '@pets/shared';
 import { Modal } from './Modal.tsx';
 import { Icon } from './Icon.tsx';
 
 export function ItemsPanel({
+  uid,
   room,
   onChanged,
   onOpenItem,
   onClose,
   notify,
 }: {
+  uid: string;
   room: Room;
   onChanged: () => void;
   onOpenItem: (id: string) => void;
@@ -25,7 +29,7 @@ export function ItemsPanel({
   const { p } = useI18n();
   const [tab, setTab] = useState<'bag' | 'craft'>(room.items.length === 0 ? 'craft' : 'bag');
   const [form, setForm] = useState({ name: '', description: '', wish_text: '' });
-  const [picked, setPicked] = useState<PickedImage | null>(null);
+  const [picked, setPicked] = useState<Drawing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [formKey, setFormKey] = useState(0);
@@ -36,9 +40,9 @@ export function ItemsPanel({
     setBusy(true);
     setError(null);
     try {
-      const urls = await uploadPicked(picked, defaultSprite(seed, 'item'));
+      const drawing = picked ?? {source:'default', pixels:await readSprite(defaultSprite(seed, 'item'))};
       const createdName = form.name;
-      await api.post('/api/items', { ...form, wish_text: form.wish_text || null, ...urls });
+      await api.post('/api/items', { ...form, wish_text: form.wish_text || null, drawing });
       setForm({ name: '', description: '', wish_text: '' });
       setPicked(null);
       setFormKey((k) => k + 1);
@@ -155,7 +159,7 @@ export function ItemsPanel({
               />
               <span className="help">{p('一路遇见它的宠物们会悄悄惦记着帮它圆梦。', 'Pets who meet it on the street may end up helping this wish come true.')}</span>
             </label>
-            <ImagePicker onChange={setPicked} fallback={defaultSprite(seed, 'item')} />
+            <StudioPicker room={room} uid={uid} kind="item" value={picked} onChange={setPicked} fallback={defaultSprite(seed, 'item')} />
             {error && <p className="err">{error}</p>}
             <div className="submit-bar">
               <p className="note">{p('做好后会直接放进小木屋，随时可以拖动挪位。', 'Appears right in your cottage—drag it anywhere you like.')}</p>

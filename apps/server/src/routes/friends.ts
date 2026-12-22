@@ -532,9 +532,9 @@ export function friendRoutes(app: FastifyInstance, engine: Engine) {
     // 只读公开宠物资料：严格剔除 hidden_obsession（秘密小执念）！
     const petRow = db.get<{
       pet_id: string; name: string; personality: string; catchphrase: string; voice_notes_json: string;
-      pixel_icon_url: string | null; detail_image_url: string | null; status: 'home' | 'wandering';
+      pixel_icon_url: string | null; detail_image_url: string | null; art_source: string | null; status: 'home' | 'wandering';
     }>(
-      `SELECT pet_id, name, personality, catchphrase, voice_notes_json, pixel_icon_url, detail_image_url, status
+      `SELECT pet_id, name, personality, catchphrase, voice_notes_json, pixel_icon_url, detail_image_url, art_source, status
        FROM pets WHERE owner_uid = ?`,
       hostUid,
     );
@@ -546,8 +546,8 @@ export function friendRoutes(app: FastifyInstance, engine: Engine) {
 
     const items = db.all(
       `SELECT i.item_id, i.owner_uid, i.creator_uid, i.name, i.description, i.wish_text,
-              i.pixel_icon_url, i.detail_image_url, i.is_treasured, i.trade_count, i.status,
-              p.pos_x, p.pos_y, p.z_index
+              i.pixel_icon_url, i.detail_image_url, i.art_source, i.is_treasured, i.trade_count, i.status,
+              p.pos_x, p.pos_y, p.z_index, p.display_size
        FROM items i
        LEFT JOIN room_placements p ON p.ref_kind = 'item' AND p.ref_id = i.item_id
        WHERE i.owner_uid = ? AND i.status = 'room' ORDER BY i.created_at`,
@@ -610,6 +610,7 @@ export function friendRoutes(app: FastifyInstance, engine: Engine) {
               voice_notes: safeVoiceNotes(petRow.voice_notes_json),
               pixel_icon_url: petRow.pixel_icon_url,
               detail_image_url: petRow.detail_image_url,
+              art_source: petRow.art_source,
               status: petRow.status,
               placement: petPlacement,
             }

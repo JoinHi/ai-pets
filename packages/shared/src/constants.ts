@@ -215,10 +215,13 @@ export const BANNED_PHRASES_BY_LANG: Record<Lang, readonly string[]> = {
 export const BANNED_PHRASES = BANNED_PHRASES_BY_LANG.zh;
 
 /** 房间逻辑尺寸（像素）、网格吸附步长和素材尺寸。 */
-export const ROOM_WIDTH = 320;
+export const ROOM_WIDTH = 480;
 export const ROOM_HEIGHT = 240;
 export const ROOM_GRID = 16;
 export const SPRITE_SIZE = 32;
+export const MAX_ITEM_SIZE = SPRITE_SIZE * 3;
+export const snapRoom = (v: number, bound: number, size: number) =>
+  Math.max(0, Math.min(bound - size, Math.round(v / ROOM_GRID) * ROOM_GRID));
 
 /** 兼容中英文输入的长度上限。 */
 export const LIMITS = {

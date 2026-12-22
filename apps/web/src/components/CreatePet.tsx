@@ -3,15 +3,17 @@ import { LIMITS } from '@pets/shared';
 import { api } from '../api.ts';
 import { useI18n } from '../i18n.tsx';
 import { defaultSprite } from '../pixel.ts';
-import { ImagePicker, uploadPicked, type PickedImage } from './ImagePicker.tsx';
+import { StudioPicker } from './pixel-studio/Studio.tsx';
+import { readSprite } from './pixel-studio/editor.ts';
+import type { Drawing } from '@pets/shared';
 import { WorldBackdrop } from './WorldBackdrop.tsx';
 import { Icon } from './Icon.tsx';
 import type { SkyTheme } from './StarMenuModal.tsx';
 
-export function CreatePet({ sky = 'day', onDone }: { sky?: SkyTheme; onDone: () => void }) {
+export function CreatePet({ uid, sky = 'day', onDone }: { uid:string; sky?: SkyTheme; onDone: () => void }) {
   const { p } = useI18n();
   const [form, setForm] = useState({ name: '', personality: '', catchphrase: '', hidden_obsession: '' });
-  const [picked, setPicked] = useState<PickedImage | null>(null);
+  const [picked, setPicked] = useState<Drawing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const seed = useMemo(() => Math.random().toString(36).slice(2), []);
@@ -22,8 +24,8 @@ export function CreatePet({ sky = 'day', onDone }: { sky?: SkyTheme; onDone: () 
     setBusy(true);
     setError(null);
     try {
-      const urls = await uploadPicked(picked, defaultSprite(seed, 'pet'));
-      await api.post('/api/pets', { ...form, ...urls });
+      const drawing = picked ?? {source:'default', pixels:await readSprite(defaultSprite(seed, 'pet'))};
+      await api.post('/api/pets', { ...form, drawing });
       onDone();
     } catch (err) {
       setError((err as Error).message);
@@ -84,7 +86,7 @@ export function CreatePet({ sky = 'day', onDone }: { sky?: SkyTheme; onDone: () 
               {p('偷偷藏在它心底，出门闯荡时会悄悄左右它的古怪决定。', 'Stays tucked in their head and quietly drives their weirdest choices on the road.')}
             </span>
           </label>
-          <ImagePicker onChange={setPicked} fallback={defaultSprite(seed, 'pet')} />
+          <StudioPicker uid={uid} kind="pet" value={picked} onChange={setPicked} fallback={defaultSprite(seed, 'pet')} />
           {error && <p className="err">{error}</p>}
           <div className="submit-bar">
             <p className="note">{p('住进小木屋后，在家时随时可以点它改资料。', 'You can always edit their profile whenever they are home.')}</p>
